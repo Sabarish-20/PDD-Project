@@ -9,6 +9,7 @@ import * as Speech from 'expo-speech';
 import { useStore } from '../../store/useStore';
 import { generateAIResponse, Message } from '../../utils/aiUtils';
 import { generateSpeech, resolveVoiceId } from '../../utils/elevenLabsUtils';
+import { generateLocalClonedSpeech } from '../../utils/localServerUtils';
 
 const TypingIndicator = () => {
   const dot1 = useSharedValue(0);
@@ -121,6 +122,24 @@ export default function ChatScreen() {
     }
   };
 
+  const playAudioUri = async (audioUri: string, index: number) => {
+    const { sound } = await Audio.Sound.createAsync({ uri: audioUri });
+    soundRef.current = sound;
+    setIsLoadingAudio(null);
+    setIsPlaying(index);
+    await sound.playAsync();
+
+    sound.setOnPlaybackStatusUpdate((status) => {
+      if (status.isLoaded && status.didJustFinish) {
+        setIsPlaying(null);
+        sound.unloadAsync().catch(() => {});
+        if (soundRef.current === sound) {
+          soundRef.current = null;
+        }
+      }
+    });
+  };
+
   const playMessage = async (text: string, index: number) => {
     if (isPlaying === index || isLoadingAudio === index) {
       await stopPlayback();
@@ -130,50 +149,51 @@ export default function ChatScreen() {
     await stopPlayback();
     setIsLoadingAudio(index);
 
-    try {
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: false,
-        playsInSilentModeIOS: true,
-      }).catch(() => {});
+    await Audio.setAudioModeAsync({
+      allowsRecordingIOS: false,
+      playsInSilentModeIOS: true,
+    }).catch(() => {});
 
+    // 1. Try local zero-shot cloned voice (f5-tts-mlx) if configured
+    if (profile?.voiceId?.startsWith('local-clone-')) {
+      try {
+        const localUri = await generateLocalClonedSpeech(text, profile.voiceId);
+        await playAudioUri(localUri, index);
+        return;
+      } catch (cloneErr: any) {
+        console.warn('Local cloned TTS failed, falling back to ElevenLabs:', cloneErr?.message || cloneErr);
+      }
+    }
+
+    // 2. Try ElevenLabs TTS (real verified voice IDs)
+    try {
       const activeVoiceId = resolveVoiceId(profile?.voiceId, profile?.relationship);
       const audioUri = await generateSpeech(text, activeVoiceId);
-      const { sound } = await Audio.Sound.createAsync({ uri: audioUri });
-      soundRef.current = sound;
-
-      setIsLoadingAudio(null);
-      setIsPlaying(index);
-      await sound.playAsync();
-
-      sound.setOnPlaybackStatusUpdate((status) => {
-        if (status.isLoaded && status.didJustFinish) {
-          setIsPlaying(null);
-          sound.unloadAsync().catch(() => {});
-          if (soundRef.current === sound) {
-            soundRef.current = null;
-          }
-        }
-      });
+      await playAudioUri(audioUri, index);
+      return;
     } catch (error: any) {
       console.warn('ElevenLabs TTS failed in chat, using device speech fallback:', error?.message || error);
-      setIsLoadingAudio(null);
-      setIsPlaying(index);
-      try {
-        Speech.speak(text, {
-          language: 'en-US',
-          rate: 0.92,
-          pitch: 0.98,
-          onDone: () => setIsPlaying(null),
-          onStopped: () => setIsPlaying(null),
-          onError: () => setIsPlaying(null),
-        });
-      } catch {
-        setIsPlaying(null);
-      }
+    }
+
+    // 3. Offline device speech fallback
+    setIsLoadingAudio(null);
+    setIsPlaying(index);
+    try {
+      Speech.speak(text, {
+        language: 'en-US',
+        rate: 0.92,
+        pitch: 0.98,
+        onDone: () => setIsPlaying(null),
+        onStopped: () => setIsPlaying(null),
+        onError: () => setIsPlaying(null),
+      });
+    } catch {
+      setIsPlaying(null);
     }
   };
 
   const firstName = profile?.name ? profile.name.split(' ')[0] : 'Loved One';
+  const hasLocalClone = !!profile?.voiceId?.startsWith('local-clone-');
 
   return (
     <SafeAreaView className="flex-1 bg-slate-50 dark:bg-slate-950" edges={['top']}>
@@ -187,7 +207,8 @@ export default function ChatScreen() {
           <TouchableOpacity
             onPress={() => {
               stopPlayback();
-              router.back();
+              if (router.canGoBack()) router.back();
+              else router.replace('/(tabs)/');
             }}
             className="mr-4 -ml-2 p-2"
           >
@@ -205,12 +226,18 @@ export default function ChatScreen() {
               {firstName}
             </Text>
             <View className="flex-row items-center">
-              <View className="w-2 h-2 rounded-full bg-pink-400 mr-1" />
+              <View className="w-2 h-2 rounded-full bg-emerald-400 mr-1.5" />
               <Text className="text-xs text-gray-500 dark:text-gray-400" style={{ fontFamily: 'Inter_500Medium' }}>
-                Memory Mode
+                {hasLocalClone ? 'Local AI • Cloned Voice' : 'Local AI • Memory Mode'}
               </Text>
             </View>
           </View>
+          <TouchableOpacity
+            onPress={() => router.navigate('/(tabs)/voice')}
+            className="w-10 h-10 rounded-full bg-purple-50 dark:bg-slate-800 items-center justify-center"
+          >
+            <MaterialCommunityIcons name="microphone" size={20} color="#7C5CBF" />
+          </TouchableOpacity>
         </View>
 
         {/* Chat Area */}
@@ -278,7 +305,7 @@ export default function ChatScreen() {
                           color="#7C5CBF"
                         />
                         <Text className="text-xs text-purple-600 dark:text-purple-300 ml-1" style={{ fontFamily: 'Inter_500Medium' }}>
-                          {isLoadingAudio === idx ? 'Loading...' : isPlaying === idx ? 'Stop' : 'Listen'}
+                          {isLoadingAudio === idx ? 'Generating...' : isPlaying === idx ? 'Stop' : hasLocalClone ? 'Listen (Clone)' : 'Listen'}
                         </Text>
                       </TouchableOpacity>
                     )}
@@ -327,7 +354,7 @@ export default function ChatScreen() {
             </TouchableOpacity>
           </View>
           <Text className="text-center text-[10px] text-gray-500 mt-2" style={{ fontFamily: 'Inter_400Regular' }}>
-            Responses inspired by {firstName}'s memories
+            Responses inspired by {firstName}'s memories • Powered by local AI
           </Text>
         </View>
       </KeyboardAvoidingView>

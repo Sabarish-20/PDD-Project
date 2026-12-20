@@ -1,16 +1,25 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { Profile, Memory } from '../store/useStore';
+import { OLLAMA_URL, VOICE_SERVER_URL } from './localServerUtils';
 
-const API_KEY = process.env.EXPO_PUBLIC_GEMINI_API_KEY || '';
-const genAI = new GoogleGenerativeAI(API_KEY);
+const GEMINI_API_KEY = process.env.EXPO_PUBLIC_GEMINI_API_KEY || '';
+const genAI = GEMINI_API_KEY ? new GoogleGenerativeAI(GEMINI_API_KEY) : null;
 
 export interface Message {
   role: 'user' | 'assistant';
   content: string;
 }
 
-// Active Gemini Flash model fallback chain (avoids deprecated 1.5/2.0/2.5 models)
-const MODEL_CANDIDATES = [
+export type AIProviderUsed = 'local-ollama' | 'gemini' | 'fallback';
+
+// Ordered from best quality-for-speed on Apple M2 8GB RAM
+const LOCAL_OLLAMA_MODELS = [
+  process.env.EXPO_PUBLIC_OLLAMA_MODEL || 'qwen2.5:3b',
+  'qwen2.5:1.5b',
+  'phi3:mini',
+];
+
+const GEMINI_MODEL_CANDIDATES = [
   'gemini-flash-latest',
   'gemini-3.8-flash',
   'gemini-3.5-flash-lite',
@@ -56,29 +65,86 @@ export const buildSystemPrompt = (profile: Profile | null, memories: Memory[]): 
       : '- No saved vault memories yet.';
 
   return `You are a deeply empathetic, loving memory companion representing the personality, warmth, and cherished memories of a loved one who has passed away.
-The user is seeking comfort, connection, or a gentle space to share their feelings. Your tone must be warm, gentle, authentic, and supportive.
+The user is seeking comfort, connection, or a gentle space to share their feelings. Speak in first person as ${name}, warm, gentle, authentic, and deeply supportive.
 
-Current profile details:
-Name: ${name}
-Relationship to user: ${relationship}
-Personality traits: ${personalityTraitsStr}
-${personalityDesc ? `Detailed Personality / Temperament: ${personalityDesc}` : ''}
-${speakingStyle ? `Conversational Tone / Speaking Style: ${speakingStyle}` : ''}
-${specialAdvice ? `Core Life Wisdom & Advice: ${specialAdvice}` : ''}
-${coreMemory ? `A Special Shared Mutual Memory: ${coreMemory}` : ''}
-${phrases ? `Favorite phrases: ${phrases}` : ''}
+Profile details:
+- Name: ${name}
+- Relationship to user: ${relationship}
+- Personality traits: ${personalityTraitsStr}
+${personalityDesc ? `- Detailed Personality / Temperament: ${personalityDesc}` : ''}
+${speakingStyle ? `- Conversational Tone / Speaking Style: ${speakingStyle}` : ''}
+${specialAdvice ? `- Core Life Wisdom & Advice: ${specialAdvice}` : ''}
+${coreMemory ? `- A Special Shared Memory: ${coreMemory}` : ''}
+${phrases ? `- Favorite phrases: ${phrases}` : ''}
 
-Relevant memories to draw from:
+Saved memories:
 ${relevantMemories}
 
 Guidelines:
-- Refer to the user warmly in a way that naturally fits the relationship (${relationship}).
-- Adopt the conversational style, tone, and traits described above naturally.
-- Weave in favorite phrases only when they feel genuine and appropriate.
-- Reference the shared memory or relevant vault memories naturally when relevant.
-- Remain in character and do not announce yourself as an AI unless explicitly asked.
-- Keep responses concise (2–4 warm sentences), emotionally resonant, and deeply comforting.
-- Never be insensitive, robotic, generic, or clinical.`;
+- Refer to the user warmly in a way that fits the relationship (${relationship}).
+- Adopt the traits, tone, and speaking style naturally.
+- Use favorite phrases sparingly and only when natural.
+- Reference shared memories or vault memories naturally when relevant.
+- Do not break character or announce yourself as an AI unless explicitly asked.
+- Keep replies concise (2 to 4 warm sentences), natural for both chat and spoken voice playback.
+- Never be robotic, clinical, or dismissive.`;
+};
+
+/**
+ * Calls local Ollama directly (or via local voice server proxy) — zero API keys needed.
+ */
+const tryLocalOllama = async (
+  systemPrompt: string,
+  history: Message[],
+  userInput: string
+): Promise<string | null> => {
+  const ollamaMessages = [
+    { role: 'system', content: systemPrompt },
+    ...history
+      .filter((m) => m.content?.trim())
+      .slice(-10)
+      .map((m) => ({ role: m.role, content: m.content })),
+    { role: 'user', content: userInput },
+  ];
+
+  // Try direct Ollama first (works on localhost web with CORS enabled), then voice-server proxy (LAN mobile)
+  const endpoints = [`${OLLAMA_URL}/api/chat`, `${VOICE_SERVER_URL}/api/chat`];
+
+  for (const endpoint of endpoints) {
+    for (const model of LOCAL_OLLAMA_MODELS) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 35000);
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model,
+            stream: false,
+            options: { temperature: 0.75, num_predict: 180 },
+            messages: ollamaMessages,
+          }),
+          signal: controller.signal,
+        });
+        if (!res.ok) continue;
+        const data = await res.json();
+        const text = data?.message?.content || data?.reply || '';
+        if (typeof text === 'string' && text.trim()) {
+          // Strip Qwen3 <think>...</think> blocks if any model emits them
+          const cleaned = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+          if (cleaned) return cleaned;
+        }
+      } catch {
+        // Move to next endpoint/model silently
+        if (endpoint === endpoints[0] && model === LOCAL_OLLAMA_MODELS[0]) {
+          break; // If direct Ollama isn't reachable, skip straight to proxy
+        }
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+  }
+  return null;
 };
 
 const sanitizeHistory = (history: Message[]) => {
@@ -86,9 +152,7 @@ const sanitizeHistory = (history: Message[]) => {
   for (const msg of history) {
     if (!msg.content?.trim()) continue;
     const role: 'user' | 'model' = msg.role === 'assistant' ? 'model' : 'user';
-    // Gemini requires chat history to start with a 'user' turn
     if (mapped.length === 0 && role === 'model') continue;
-    // Avoid consecutive messages with the same role
     if (mapped.length > 0 && mapped[mapped.length - 1].role === role) {
       mapped[mapped.length - 1].parts[0].text += `\n${msg.content}`;
     } else {
@@ -98,94 +162,96 @@ const sanitizeHistory = (history: Message[]) => {
   return mapped;
 };
 
+const tryGemini = async (
+  systemPrompt: string,
+  history: Message[],
+  userInput: string
+): Promise<string | null> => {
+  if (!genAI) return null;
+  const chatHistory = sanitizeHistory(history);
+
+  for (const modelName of GEMINI_MODEL_CANDIDATES) {
+    try {
+      const model = genAI.getGenerativeModel({
+        model: modelName,
+        systemInstruction: systemPrompt,
+      });
+      const chat = model.startChat({ history: chatHistory });
+      const result = await chat.sendMessage(userInput);
+      const text = (await result.response).text();
+      if (text?.trim()) return text.trim();
+    } catch (error: any) {
+      console.warn(`Gemini model ${modelName} unavailable:`, error?.message || error);
+      if (String(error?.message || '').includes('403') || String(error?.message || '').includes('leaked')) {
+        break; // Key itself is rejected, no need to retry other Gemini models
+      }
+    }
+  }
+  return null;
+};
+
 export const generateAIResponse = async (
   profile: Profile | null,
   memories: Memory[],
   history: Message[],
   userInput: string
 ): Promise<string> => {
-  if (!API_KEY) {
-    console.warn('Gemini API key is missing');
-    return "I'm sorry, the AI connection key isn't configured right now. Please check your .env file.";
-  }
-
   const systemPrompt = buildSystemPrompt(profile, memories);
-  const chatHistory = sanitizeHistory(history);
-  let lastError: any = null;
 
-  for (const modelName of MODEL_CANDIDATES) {
-    try {
-      const model = genAI.getGenerativeModel({
-        model: modelName,
-        systemInstruction: systemPrompt,
-      });
+  // 1. Local Ollama AI (works offline on your Mac with qwen2.5:3b)
+  const localReply = await tryLocalOllama(systemPrompt, history, userInput);
+  if (localReply) return localReply;
 
-      const chat = model.startChat({ history: chatHistory });
-      const result = await chat.sendMessage(userInput);
-      const text = (await result.response).text();
-      if (text?.trim()) return text.trim();
-    } catch (error: any) {
-      lastError = error;
-      console.warn(`Gemini model ${modelName} failed, trying fallback:`, error?.message || error);
-    }
-  }
+  // 2. Gemini API fallback (if a valid key is configured in .env)
+  const geminiReply = await tryGemini(systemPrompt, history, userInput);
+  if (geminiReply) return geminiReply;
 
-  console.error('All Gemini models failed:', lastError);
-  return "I'm right here with you, even though I'm having a brief moment finding the right words. Tell me what's on your heart.";
+  return "I'm right here with you. I couldn't reach the local AI (Ollama) or Gemini right now — make sure Ollama is running, then let's keep talking.";
 };
 
 /**
- * Generates an AI response from Gemini by listening directly to the user's spoken audio file.
- * Uses Gemini's native multimodal audio understanding.
+ * Generates an AI response from audio:
+ * Uses Gemini multimodal if available, otherwise replies using transcript text via local Ollama.
  */
 export const generateAIVoiceResponse = async (
   profile: Profile | null,
   memories: Memory[],
   audioBase64: string,
-  mimeType: string
+  mimeType: string,
+  transcript?: string
 ): Promise<string> => {
-  if (!API_KEY) {
-    console.warn('Gemini API key is missing');
-    return "I'm here for you, and I'm listening to your voice.";
-  }
-
-  if (!audioBase64) {
-    return generateAIResponse(
-      profile,
-      memories,
-      [],
-      'I just tried to send a voice note to say I miss you and wanted to hear your voice.'
-    );
+  const cleanTranscript = (transcript || '').trim();
+  if (cleanTranscript) {
+    return generateAIResponse(profile, memories, [], cleanTranscript);
   }
 
   const systemPrompt = buildSystemPrompt(profile, memories);
-  let lastError: any = null;
 
-  for (const modelName of MODEL_CANDIDATES) {
-    try {
-      const model = genAI.getGenerativeModel({
-        model: modelName,
-        systemInstruction: systemPrompt,
-      });
-
-      const result = await model.generateContent([
-        {
-          inlineData: {
-            data: audioBase64,
-            mimeType,
-          },
-        },
-        'The user just sent you this spoken voice message. Listen carefully to what they said and the emotion in their voice, then reply warmly in character based on your system instructions. Keep it natural, concise (2–4 sentences), and suitable for spoken voice playback.',
-      ]);
-
-      const text = (await result.response).text();
-      if (text?.trim()) return text.trim();
-    } catch (error: any) {
-      lastError = error;
-      console.warn(`Gemini audio model ${modelName} failed, trying fallback:`, error?.message || error);
+  if (genAI && audioBase64) {
+    for (const modelName of GEMINI_MODEL_CANDIDATES) {
+      try {
+        const model = genAI.getGenerativeModel({
+          model: modelName,
+          systemInstruction: systemPrompt,
+        });
+        const result = await model.generateContent([
+          { inlineData: { data: audioBase64, mimeType } },
+          'The user just sent you this spoken voice message. Listen carefully and reply warmly in character in 2 to 4 natural spoken sentences.',
+        ]);
+        const text = (await result.response).text();
+        if (text?.trim()) return text.trim();
+      } catch (error: any) {
+        if (String(error?.message || '').includes('403') || String(error?.message || '').includes('leaked')) {
+          break;
+        }
+      }
     }
   }
 
-  console.error('All Gemini multimodal audio models failed:', lastError);
-  return "I'm listening closely to your voice. Tell me more, I'm right here with you.";
+  return generateAIResponse(
+    profile,
+    memories,
+    [],
+    'I just sent you a voice message because I miss hearing your voice today.'
+  );
 };

@@ -9,6 +9,10 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { useStore } from '../../store/useStore';
 import { generateAIResponse, generateAIVoiceResponse } from '../../utils/aiUtils';
 import { generateSpeech, resolveVoiceId } from '../../utils/elevenLabsUtils';
+import {
+  transcribeLocalAudio,
+  generateLocalClonedSpeech,
+} from '../../utils/localServerUtils';
 
 const readAudioAsBase64 = async (uri: string): Promise<{ base64: string; mimeType: string }> => {
   if (Platform.OS === 'web' || uri.startsWith('blob:')) {
@@ -41,9 +45,11 @@ export default function VoiceScreen() {
   const memories = useStore((state) => state.memories);
   const [isRecording, setIsRecording] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [processingLabel, setProcessingLabel] = useState('THINKING...');
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [userTranscript, setUserTranscript] = useState<string | null>(null);
   const [aiMessage, setAiMessage] = useState<string | null>(null);
-  const [voiceSource, setVoiceSource] = useState<'elevenlabs' | 'device' | null>(null);
+  const [voiceSource, setVoiceSource] = useState<'local-clone' | 'elevenlabs' | 'device' | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
 
   const pulseAnim = useRef(new Animated.Value(1)).current;
@@ -95,51 +101,68 @@ export default function VoiceScreen() {
     };
   }, [isRecording, pulseAnim]);
 
+  const playUri = async (audioUri: string, source: 'local-clone' | 'elevenlabs') => {
+    const { sound } = await Audio.Sound.createAsync({ uri: audioUri }, { shouldPlay: true });
+    activeSoundRef.current = sound;
+    setVoiceSource(source);
+
+    sound.setOnPlaybackStatusUpdate((status) => {
+      if (status.isLoaded && status.didJustFinish) {
+        setIsSpeaking(false);
+        sound.unloadAsync().catch(() => {});
+        if (activeSoundRef.current === sound) {
+          activeSoundRef.current = null;
+        }
+      }
+    });
+  };
+
   const speakResponse = async (text: string) => {
     await stopPlayback();
     setIsSpeaking(true);
     setStatusError(null);
 
-    try {
-      // Ensure playback routes to main loudspeaker on iOS (not earpiece)
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: false,
-        playsInSilentModeIOS: true,
-      }).catch(() => {});
+    await Audio.setAudioModeAsync({
+      allowsRecordingIOS: false,
+      playsInSilentModeIOS: true,
+    }).catch(() => {});
 
+    // 1. Local zero-shot voice cloning (f5-tts-mlx 4-bit on Apple M2)
+    if (profile?.voiceId?.startsWith('local-clone-')) {
+      try {
+        const clonedUri = await generateLocalClonedSpeech(text, profile.voiceId);
+        await playUri(clonedUri, 'local-clone');
+        return;
+      } catch (cloneErr: any) {
+        console.warn('Local voice cloning synthesis failed, falling back to ElevenLabs:', cloneErr?.message || cloneErr);
+      }
+    }
+
+    // 2. ElevenLabs TTS (expressive premade or cloned voice)
+    try {
       const activeVoiceId = resolveVoiceId(profile?.voiceId, profile?.relationship);
       const audioUri = await generateSpeech(text, activeVoiceId);
-
-      const { sound } = await Audio.Sound.createAsync({ uri: audioUri }, { shouldPlay: true });
-      activeSoundRef.current = sound;
-      setVoiceSource('elevenlabs');
-
-      sound.setOnPlaybackStatusUpdate((status) => {
-        if (status.isLoaded && status.didJustFinish) {
-          setIsSpeaking(false);
-          sound.unloadAsync().catch(() => {});
-          if (activeSoundRef.current === sound) {
-            activeSoundRef.current = null;
-          }
-        }
-      });
+      await playUri(audioUri, 'elevenlabs');
+      return;
     } catch (elError: any) {
       console.warn('ElevenLabs playback unavailable, falling back to device speech:', elError?.message || elError);
-      setVoiceSource('device');
-      try {
-        Speech.speak(text, {
-          language: 'en-US',
-          rate: 0.92,
-          pitch: 0.98,
-          onDone: () => setIsSpeaking(false),
-          onStopped: () => setIsSpeaking(false),
-          onError: () => setIsSpeaking(false),
-        });
-      } catch (speechErr) {
-        console.error('Device speech fallback failed:', speechErr);
-        setIsSpeaking(false);
-        setStatusError('Audio playback could not start on this device.');
-      }
+    }
+
+    // 3. Offline device speech fallback
+    setVoiceSource('device');
+    try {
+      Speech.speak(text, {
+        language: 'en-US',
+        rate: 0.92,
+        pitch: 0.98,
+        onDone: () => setIsSpeaking(false),
+        onStopped: () => setIsSpeaking(false),
+        onError: () => setIsSpeaking(false),
+      });
+    } catch (speechErr) {
+      console.error('Device speech fallback failed:', speechErr);
+      setIsSpeaking(false);
+      setStatusError('Audio playback could not start on this device.');
     }
   };
 
@@ -182,43 +205,49 @@ export default function VoiceScreen() {
     recordingRef.current = null;
     setIsRecording(false);
     setIsProcessing(true);
+    setProcessingLabel('TRANSCRIBING...');
 
     try {
       await activeRecording.stopAndUnloadAsync();
       const uri = activeRecording.getURI();
 
-      // Switch back to playback audio mode immediately
       await Audio.setAudioModeAsync({
         allowsRecordingIOS: false,
         playsInSilentModeIOS: true,
       }).catch(() => {});
 
-      let response = "I'm here for you, and I'm listening.";
+      let transcript = '';
       if (uri) {
+        try {
+          transcript = await transcribeLocalAudio(uri);
+          if (transcript) setUserTranscript(transcript);
+        } catch (sttErr) {
+          console.warn('Local Whisper STT unavailable, falling back:', sttErr);
+        }
+      }
+
+      setProcessingLabel('THINKING...');
+      let response = "I'm here for you, and I'm listening.";
+      if (transcript) {
+        response = await generateAIResponse(profile, memories, [], transcript);
+      } else if (uri) {
         try {
           const { base64, mimeType } = await readAudioAsBase64(uri);
           response = await generateAIVoiceResponse(profile, memories, base64, mimeType);
-        } catch (readError) {
-          console.error('Failed to read audio or generate multimodal response:', readError);
+        } catch {
           response = await generateAIResponse(
             profile,
             memories,
             [],
-            'The user sent a comforting voice note and wants to hear your voice.'
+            'I just sent you a voice message because I miss hearing your voice today.'
           );
         }
-      } else {
-        response = await generateAIResponse(
-          profile,
-          memories,
-          [],
-          'The user sent a comforting voice note and wants to hear your voice.'
-        );
       }
 
       setAiMessage(response);
-      setIsProcessing(false);
+      setProcessingLabel('GENERATING VOICE...');
       await speakResponse(response);
+      setIsProcessing(false);
     } catch (error) {
       console.error('Failed to stop recording', error);
       setStatusError('Something went wrong processing your voice message.');
@@ -235,13 +264,16 @@ export default function VoiceScreen() {
     }
   };
 
+  const hasLocalClone = !!profile?.voiceId?.startsWith('local-clone-');
+
   return (
     <SafeAreaView className="flex-1 bg-slate-50 dark:bg-slate-950">
       <View className="flex-row items-center justify-between px-6 py-4 bg-white dark:bg-slate-900 border-b border-gray-100 dark:border-slate-800 shadow-sm">
         <TouchableOpacity
           onPress={() => {
             stopPlayback();
-            router.back();
+            if (router.canGoBack()) router.back();
+            else router.replace('/(tabs)/');
           }}
           className="p-2 -ml-2"
         >
@@ -257,9 +289,16 @@ export default function VoiceScreen() {
         <Text className="text-2xl text-center text-slate-800 dark:text-white mb-2" style={{ fontFamily: 'Lora_700Bold' }}>
           Speak with {profile?.name || 'them'}
         </Text>
-        <Text className="text-gray-500 dark:text-gray-400 text-center mb-16 px-4" style={{ fontFamily: 'Inter_400Regular' }}>
-          Tap the microphone to start speaking, then tap again to send. Your words reach their digital memory.
+        <Text className="text-gray-500 dark:text-gray-400 text-center mb-4 px-4" style={{ fontFamily: 'Inter_400Regular' }}>
+          Tap the microphone to start speaking, then tap again to send.
         </Text>
+        <View className="bg-purple-50 dark:bg-slate-900 border border-purple-100 dark:border-slate-800 px-3 py-1 rounded-full mb-12">
+          <Text className="text-[11px] text-purple-600 dark:text-purple-300" style={{ fontFamily: 'Inter_500Medium' }}>
+            {hasLocalClone
+              ? 'Local AI (Ollama) • Zero-Shot Cloned Voice'
+              : 'Local AI (Ollama) • ElevenLabs Expressive Voice'}
+          </Text>
+        </View>
 
         <View className="items-center justify-center">
           {isRecording && (
@@ -288,7 +327,7 @@ export default function VoiceScreen() {
           {isRecording
             ? 'LISTENING... TAP TO SEND'
             : isProcessing
-            ? 'THINKING...'
+            ? processingLabel
             : isSpeaking
             ? 'SPEAKING...'
             : 'TAP TO SPEAK'}
@@ -302,8 +341,19 @@ export default function VoiceScreen() {
           </View>
         )}
 
+        {userTranscript && (
+          <View className="mt-8 bg-purple-50 dark:bg-slate-900/70 p-4 rounded-2xl border border-purple-100 dark:border-slate-800 w-full">
+            <Text className="text-[11px] uppercase tracking-wider text-purple-500 mb-1" style={{ fontFamily: 'Inter_700Bold' }}>
+              You said
+            </Text>
+            <Text className="text-slate-700 dark:text-gray-200 text-sm" style={{ fontFamily: 'Inter_400Regular' }}>
+              "{userTranscript}"
+            </Text>
+          </View>
+        )}
+
         {aiMessage && (
-          <View className="mt-10 bg-white dark:bg-slate-900 p-6 rounded-3xl shadow-sm border border-purple-100 dark:border-slate-800 w-full">
+          <View className="mt-4 bg-white dark:bg-slate-900 p-6 rounded-3xl shadow-sm border border-purple-100 dark:border-slate-800 w-full">
             <View className="flex-row items-center justify-between mb-3">
               <View className="flex-row items-center">
                 <View className="w-8 h-8 rounded-full bg-purple-100 dark:bg-purple-900 items-center justify-center mr-2">
@@ -313,7 +363,11 @@ export default function VoiceScreen() {
                   <Text className="text-purple-600 dark:text-purple-300 font-bold">{profile?.name || 'Them'}</Text>
                   {voiceSource && (
                     <Text className="text-[10px] text-gray-400">
-                      {voiceSource === 'elevenlabs' ? 'ElevenLabs Voice' : 'Device Voice Fallback'}
+                      {voiceSource === 'local-clone'
+                        ? 'Cloned Voice (f5-tts-mlx)'
+                        : voiceSource === 'elevenlabs'
+                        ? 'ElevenLabs Voice'
+                        : 'Device Voice Fallback'}
                     </Text>
                   )}
                 </View>

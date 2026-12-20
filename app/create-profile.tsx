@@ -64,21 +64,36 @@ export default function CreateProfileScreen() {
           }
         }
 
-        // 2. Upload Voice Model if a new voice file is selected
+        // 2. Upload Voice Sample & Create Voice Clone (Local f5-tts-mlx first, ElevenLabs second)
         let voiceUrl = existingProfile?.voiceModelUrl || '';
         let voiceId = existingProfile?.voiceId || '';
         if (voiceFile) {
+          // A. Try local zero-shot voice cloning on Apple Silicon (free, instant, private)
+          try {
+            const { createLocalVoiceClone } = await import('../utils/localServerUtils');
+            const cloned = await createLocalVoiceClone(name.trim() || 'Loved One', voiceFile);
+            if (cloned?.voice_id) {
+              voiceId = cloned.voice_id;
+            }
+          } catch (localCloneErr) {
+            console.warn('Local voice cloning unavailable, trying ElevenLabs:', localCloneErr);
+          }
+
+          // B. Upload raw sample to Supabase Storage for safekeeping
           try {
             voiceUrl = await uploadFileToBackend(voiceFile);
+          } catch (uploadErr) {
+            console.error("Voice upload to Supabase failed, continuing:", uploadErr);
+          }
 
+          // C. If local clone didn't succeed, try ElevenLabs instant voice cloning (requires paid plan)
+          if (!voiceId || !voiceId.startsWith('local-clone-')) {
             try {
               const { createElevenLabsVoice } = await import('../utils/elevenLabsUtils');
-              voiceId = await createElevenLabsVoice(name || 'Loved One', voiceFile);
+              voiceId = await createElevenLabsVoice(name.trim() || 'Loved One', voiceFile);
             } catch (elError) {
               console.warn("ElevenLabs voice cloning skipped (free tier uses expressive preset voice):", elError);
             }
-          } catch (uploadErr) {
-            console.error("Voice upload failed, continuing without voice:", uploadErr);
           }
         }
 

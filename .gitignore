@@ -39,3 +39,9 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# local AI & voice cloning runtime files
+server/.venv/
+server/voices/
+server/outputs/
+server/__pycache__/
