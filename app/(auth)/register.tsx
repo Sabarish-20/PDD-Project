@@ -61,17 +61,21 @@ export default function RegisterScreen() {
         <View className="space-y-6">
           <View>
             <Text className="text-gray-600 dark:text-gray-400 mb-2 ml-1 font-bold" style={{ fontFamily: 'Inter_500Medium' }}>
-              User Name
+              Username or Email
             </Text>
             <TextInput
-              placeholder="Pick a unique username"
+              placeholder="Pick a username or enter email"
               placeholderTextColor={isDark ? '#6B7280' : '#9CA3AF'}
               value={username}
               onChangeText={setUsername}
               autoCapitalize="none"
+              keyboardType="email-address"
               className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-purple-100 dark:border-slate-800 shadow-sm text-lg text-slate-800 dark:text-gray-100"
               style={{ fontFamily: 'Inter_400Regular' }}
             />
+            <Text className="text-xs text-gray-400 mt-1.5 ml-1" style={{ fontFamily: 'Inter_400Regular' }}>
+              Tip: Use a real email address if you want email password reset support.
+            </Text>
           </View>
 
           <View className="mt-4">

@@ -11,33 +11,42 @@ function UserProfile() {
   const store = useStore();
   const [newUsername, setNewUsername] = useState(store.username || '');
   const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const handleUpdateUsername = async () => {
-    if (!newUsername) return;
+    if (!newUsername.trim()) return;
     setLoading(true);
+    setFeedback(null);
     try {
       await store.updateUsername(newUsername);
-      Alert.alert('Success', 'Username updated successfully.');
+      setFeedback({ type: 'success', text: 'Username updated successfully.' });
     } catch (e: any) {
-      Alert.alert('Error', e.message);
+      setFeedback({ type: 'error', text: e.message || 'Could not update username.' });
     } finally {
       setLoading(false);
     }
   };
 
   const handleUpdatePassword = async () => {
+    setFeedback(null);
     if (!newPassword || newPassword.length < 6) {
-      Alert.alert('Error', 'Password must be at least 6 characters.');
+      setFeedback({ type: 'error', text: 'Password must be at least 6 characters.' });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setFeedback({ type: 'error', text: 'Passwords do not match.' });
       return;
     }
     setLoading(true);
     try {
       await store.updatePassword(newPassword);
-      Alert.alert('Success', 'Password updated successfully.');
+      setFeedback({ type: 'success', text: 'Password updated successfully.' });
       setNewPassword('');
+      setConfirmPassword('');
     } catch (e: any) {
-      Alert.alert('Error', e.message);
+      setFeedback({ type: 'error', text: e.message || 'Could not update password.' });
     } finally {
       setLoading(false);
     }
@@ -52,6 +61,27 @@ function UserProfile() {
         <Text className="text-xl text-slate-800 dark:text-white" style={{ fontFamily: 'Lora_700Bold' }}>{store.username}</Text>
         <Text className="text-gray-500 dark:text-gray-400 text-sm">GriefBridge Member</Text>
       </View>
+
+      {feedback && (
+        <View
+          className={`p-3.5 rounded-2xl border ${
+            feedback.type === 'success'
+              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800'
+              : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900'
+          }`}
+        >
+          <Text
+            className={`text-sm ${
+              feedback.type === 'success'
+                ? 'text-emerald-700 dark:text-emerald-300'
+                : 'text-red-600 dark:text-red-300'
+            }`}
+            style={{ fontFamily: 'Inter_500Medium' }}
+          >
+            {feedback.text}
+          </Text>
+        </View>
+      )}
 
       <View className="bg-white dark:bg-slate-900 p-6 rounded-3xl shadow-sm border border-gray-100 dark:border-slate-800">
         <View className="flex-row items-center mb-4">
@@ -77,12 +107,19 @@ function UserProfile() {
       <View className="bg-white dark:bg-slate-900 p-6 rounded-3xl shadow-sm border border-gray-100 dark:border-slate-800">
         <View className="flex-row items-center mb-4">
           <MaterialCommunityIcons name="lock-outline" size={20} color="#7C5CBF" className="mr-2" />
-          <Text className="text-slate-800 dark:text-gray-200 font-bold text-lg">Security</Text>
+          <Text className="text-slate-800 dark:text-gray-200 font-bold text-lg">Reset / Update Password</Text>
         </View>
         <TextInput
           value={newPassword}
           onChangeText={setNewPassword}
           placeholder="New Password (min. 6 characters)"
+          secureTextEntry
+          className="bg-slate-50 dark:bg-slate-950 p-4 rounded-2xl text-slate-800 dark:text-white mb-3 border border-gray-100 dark:border-slate-800"
+        />
+        <TextInput
+          value={confirmPassword}
+          onChangeText={setConfirmPassword}
+          placeholder="Confirm New Password"
           secureTextEntry
           className="bg-slate-50 dark:bg-slate-950 p-4 rounded-2xl text-slate-800 dark:text-white mb-4 border border-gray-100 dark:border-slate-800"
         />

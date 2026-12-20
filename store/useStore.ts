@@ -131,6 +131,12 @@ const mapDbProfileToApp = (row: any): Profile => {
 
 const normalizeUsername = (username: string) => username.trim().toLowerCase().replace(/\s+/g, '');
 
+export const toAuthEmail = (identifier: string): string => {
+  const cleaned = identifier.trim().toLowerCase();
+  if (!cleaned) return '';
+  return cleaned.includes('@') ? cleaned : `${normalizeUsername(cleaned)}@griefbridge.app`;
+};
+
 const formatDateOnly = (value?: string | null): string => {
   if (!value) {
     const d = new Date();
@@ -149,6 +155,7 @@ interface AppState {
   hasCompletedOnboarding: boolean;
   login: (username: string, password: string) => Promise<void>;
   register: (username: string, password: string) => Promise<void>;
+  requestPasswordReset: (identifier: string, redirectTo?: string) => Promise<{ email: string; isVirtualEmail: boolean }>;
   logout: () => Promise<void>;
   fetchUserData: () => Promise<void>;
   saveProfile: (profile: Profile) => Promise<void>;
@@ -171,26 +178,40 @@ export const useStore = create<AppState>((set, get) => ({
   hasCompletedOnboarding: false,
 
   login: async (username, password) => {
-    const cleanUser = normalizeUsername(username);
-    if (!cleanUser) throw new Error('Please enter a valid username.');
-    const email = `${cleanUser}@griefbridge.app`;
+    const email = toAuthEmail(username);
+    if (!email) throw new Error('Please enter a valid username or email.');
+    const displayUser = email.includes('@griefbridge.app') ? email.split('@')[0] : email;
     const { error } = await supabase.auth.signInWithPassword({ email, password });
     if (error) throw error;
-    set({ isAuthenticated: true, username: cleanUser });
+    set({ isAuthenticated: true, username: displayUser });
     await get().fetchUserData();
   },
 
   register: async (username, password) => {
-    const cleanUser = normalizeUsername(username);
-    if (!cleanUser) throw new Error('Please enter a valid username.');
+    const email = toAuthEmail(username);
+    if (!email) throw new Error('Please enter a valid username or email.');
     if (password.length < 6) throw new Error('Password must be at least 6 characters.');
-    const email = `${cleanUser}@griefbridge.app`;
+    const displayUser = email.includes('@griefbridge.app') ? email.split('@')[0] : email;
     const { data, error } = await supabase.auth.signUp({ email, password });
     if (error) throw error;
     if (!data.session) {
-      throw new Error('Account created! Please check your email confirmation settings in Supabase before signing in.');
+      throw new Error('Account created! Please check your email inbox to confirm your account before signing in.');
     }
-    set({ isAuthenticated: true, username: cleanUser });
+    set({ isAuthenticated: true, username: displayUser });
+  },
+
+  requestPasswordReset: async (identifier, redirectTo) => {
+    const email = toAuthEmail(identifier);
+    if (!email) throw new Error('Please enter your username or email address.');
+    const isVirtualEmail = email.endsWith('@griefbridge.app');
+    if (isVirtualEmail) {
+      return { email, isVirtualEmail: true };
+    }
+    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo,
+    });
+    if (error) throw error;
+    return { email, isVirtualEmail: false };
   },
 
   logout: async () => {

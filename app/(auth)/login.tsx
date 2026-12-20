@@ -10,13 +10,17 @@ export default function LoginScreen() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const login = useStore((state) => state.login);
   const { colorScheme } = useColorScheme();
   const isDark = colorScheme === 'dark';
 
   const handleLogin = async () => {
-    if (!username || !password) {
-      Alert.alert("Error", "Please enter your username and password.");
+    setErrorBanner(null);
+    if (!username.trim() || !password) {
+      const msg = "Please enter your username (or email) and password.";
+      setErrorBanner(msg);
+      if (Platform.OS !== 'web') Alert.alert("Error", msg);
       return;
     }
 
@@ -26,11 +30,12 @@ export default function LoginScreen() {
       router.replace('/(tabs)/');
     } catch (error: any) {
       console.error("Login failed:", error);
-      if (error.message === 'Invalid login credentials') {
-        Alert.alert("Account Not Found", "Account not available, please create a new account by signing up.");
-      } else {
-        Alert.alert("Login Error", error.message || "Failed to login");
-      }
+      const msg =
+        error.message === 'Invalid login credentials'
+          ? "Invalid username/email or password. You can reset your password or sign up."
+          : error.message || "Failed to login";
+      setErrorBanner(msg);
+      if (Platform.OS !== 'web') Alert.alert("Login Failed", msg);
     } finally {
       setIsLoading(false);
     }
@@ -65,14 +70,15 @@ export default function LoginScreen() {
         <View className="space-y-6">
           <View>
             <Text className="text-gray-600 dark:text-gray-400 mb-2 ml-1 font-bold" style={{ fontFamily: 'Inter_500Medium' }}>
-              User Name
+              Username or Email
             </Text>
             <TextInput
-              placeholder="Enter your username"
+              placeholder="Enter username or email"
               placeholderTextColor={isDark ? '#6B7280' : '#9CA3AF'}
               value={username}
               onChangeText={setUsername}
               autoCapitalize="none"
+              keyboardType="email-address"
               className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-purple-100 dark:border-slate-800 shadow-sm text-lg text-slate-800 dark:text-gray-100"
               style={{ fontFamily: 'Inter_400Regular' }}
             />
@@ -88,16 +94,34 @@ export default function LoginScreen() {
               value={password}
               onChangeText={setPassword}
               secureTextEntry
+              returnKeyType="done"
+              onSubmitEditing={handleLogin}
               className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-purple-100 dark:border-slate-800 shadow-sm text-lg text-slate-800 dark:text-gray-100"
               style={{ fontFamily: 'Inter_400Regular' }}
             />
+            <TouchableOpacity
+              onPress={() => router.push('/(auth)/forgot-password')}
+              className="self-end mt-3 mr-1"
+            >
+              <Text className="text-purple-600 dark:text-purple-300 text-sm font-bold" style={{ fontFamily: 'Inter_500Medium' }}>
+                Forgot Password?
+              </Text>
+            </TouchableOpacity>
           </View>
         </View>
 
-        <TouchableOpacity 
+        {errorBanner && (
+          <View className="mt-4 p-3.5 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900">
+            <Text className="text-red-600 dark:text-red-300 text-sm" style={{ fontFamily: 'Inter_500Medium' }}>
+              {errorBanner}
+            </Text>
+          </View>
+        )}
+
+        <TouchableOpacity
           onPress={handleLogin}
           disabled={isLoading}
-          className={`bg-purple-600 py-4 rounded-2xl mt-12 shadow-lg ${isLoading ? 'opacity-70' : ''}`}
+          className={`bg-purple-600 py-4 rounded-2xl mt-8 shadow-lg ${isLoading ? 'opacity-70' : ''}`}
         >
           <Text className="text-white text-center text-xl font-bold" style={{ fontFamily: 'Inter_700Bold' }}>
             {isLoading ? 'Signing In...' : 'Login'}

@@ -1,5 +1,5 @@
 import '../global.css';
-import { Stack } from 'expo-router';
+import { Stack, useRouter } from 'expo-router';
 import { ThemeProvider, DarkTheme, DefaultTheme } from '@react-navigation/native';
 import { useColorScheme } from 'nativewind';
 import { useFonts, Lora_400Regular, Lora_700Bold } from '@expo-google-fonts/lora';
@@ -16,6 +16,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 SplashScreen.preventAutoHideAsync();
 
 export default function RootLayout() {
+  const router = useRouter();
   const { colorScheme } = useColorScheme();
   const [loaded, error] = useFonts({
     Lora_400Regular,
@@ -45,7 +46,12 @@ export default function RootLayout() {
       }
     });
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        useStore.setState({ isAuthenticated: true });
+        router.replace('/reset-password');
+        return;
+      }
       if (session) {
         useStore.setState({ isAuthenticated: true });
         fetchUserData();
@@ -55,7 +61,7 @@ export default function RootLayout() {
     });
 
     return () => subscription.unsubscribe();
-  }, [fetchUserData]);
+  }, [fetchUserData, router]);
 
   if (!loaded && !error) {
     return null;
@@ -71,6 +77,7 @@ export default function RootLayout() {
             <Stack.Screen name="create-profile" options={{ headerShown: false }} />
             <Stack.Screen name="(auth)" options={{ headerShown: false }} />
             <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+            <Stack.Screen name="reset-password" options={{ headerShown: false }} />
             <Stack.Screen name="add-memory" options={{ headerShown: false }} />
             <Stack.Screen name="setting-detail" options={{ headerShown: false, animation: 'slide_from_right' }} />
           </Stack>
