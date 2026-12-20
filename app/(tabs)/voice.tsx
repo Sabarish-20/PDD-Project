@@ -64,8 +64,10 @@ export default function VoiceScreen() {
     } catch {}
     if (webAudioRef.current) {
       try {
+        webAudioRef.current.onended = null;
+        webAudioRef.current.onerror = null;
         webAudioRef.current.pause();
-        webAudioRef.current.src = '';
+        webAudioRef.current.removeAttribute('src');
       } catch {}
       webAudioRef.current = null;
     }
@@ -84,8 +86,10 @@ export default function VoiceScreen() {
       } catch {}
       if (webAudioRef.current) {
         try {
+          webAudioRef.current.onended = null;
+          webAudioRef.current.onerror = null;
           webAudioRef.current.pause();
-          webAudioRef.current.src = '';
+          webAudioRef.current.removeAttribute('src');
         } catch {}
         webAudioRef.current = null;
       }

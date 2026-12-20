@@ -20,10 +20,15 @@ export const getDefaultVoiceId = (relationship?: string): string => {
 };
 
 /**
- * Ensures the voice ID sent to ElevenLabs is a real ID (ignores placeholder IDs like gb-voice-*).
+ * Ensures the voice ID sent to ElevenLabs is a real ID (ignores placeholder IDs like gb-voice-* or local-clone-*).
  */
 export const resolveVoiceId = (voiceId?: string | null, relationship?: string): string => {
-  if (!voiceId || voiceId.startsWith('gb-voice-') || voiceId.trim().length < 15) {
+  if (
+    !voiceId ||
+    voiceId.startsWith('gb-voice-') ||
+    voiceId.startsWith('local-clone-') ||
+    voiceId.trim().length < 15
+  ) {
     return getDefaultVoiceId(relationship);
   }
   return voiceId.trim();

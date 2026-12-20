@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { Profile, Memory } from '../store/useStore';
 import { OLLAMA_URL, VOICE_SERVER_URL } from './localServerUtils';
@@ -107,8 +108,12 @@ const tryLocalOllama = async (
     { role: 'user', content: userInput },
   ];
 
-  // Try direct Ollama first (works on localhost web with CORS enabled), then voice-server proxy (LAN mobile)
-  const endpoints = [`${OLLAMA_URL}/api/chat`, `${VOICE_SERVER_URL}/api/chat`];
+  // On native Expo Go phones, prefer our 0.0.0.0:8000 proxy (Ollama only binds 127.0.0.1 by default).
+  // On Web, direct localhost Ollama works immediately with CORS even if port 8000 is stopped.
+  const endpoints =
+    Platform.OS === 'web'
+      ? [`${OLLAMA_URL}/api/chat`, `${VOICE_SERVER_URL}/api/chat`]
+      : [`${VOICE_SERVER_URL}/api/chat`, `${OLLAMA_URL}/api/chat`];
 
   for (const endpoint of endpoints) {
     for (const model of LOCAL_OLLAMA_MODELS) {

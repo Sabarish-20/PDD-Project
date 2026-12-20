@@ -93,9 +93,10 @@ export default function SettingsScreen() {
                 <TouchableOpacity
                   key={item.id}
                   className={`flex-row items-center px-4 py-4 ${itemIndex !== section.items.length - 1 ? 'border-b border-gray-100 dark:border-slate-800' : ''}`}
-                  disabled={item.title === 'Themes'}
                   onPress={() => {
-                    if (item.title !== 'Themes') {
+                    if (item.title === 'Themes') {
+                      toggleColorScheme();
+                    } else {
                       router.push({ pathname: '/setting-detail', params: { title: item.title } });
                     }
                   }}

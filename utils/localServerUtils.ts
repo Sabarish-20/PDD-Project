@@ -1,6 +1,26 @@
 import { Platform } from 'react-native';
+import Constants from 'expo-constants';
 
-const DEFAULT_HOST = Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.hostname || '127.0.0.1' : '127.0.0.1';
+/**
+ * Resolves the developer machine host for BOTH Web and physical phones running Expo Go.
+ * On Web, uses window.location.hostname.
+ * On iOS/Android Expo Go, extracts the LAN IP from Constants.expoConfig.hostUri (e.g. "192.168.1.2:8081" -> "192.168.1.2").
+ */
+const resolveLocalHost = (): string => {
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.hostname) {
+    return window.location.hostname;
+  }
+  const hostUri =
+    Constants.expoConfig?.hostUri ||
+    (Constants as any).manifest2?.extra?.expoGo?.debuggerHost ||
+    (Constants as any).manifest?.debuggerHost;
+  if (typeof hostUri === 'string' && hostUri.includes(':')) {
+    return hostUri.split(':')[0];
+  }
+  return '127.0.0.1';
+};
+
+const DEFAULT_HOST = resolveLocalHost();
 
 export const OLLAMA_URL = (process.env.EXPO_PUBLIC_OLLAMA_URL || `http://${DEFAULT_HOST}:11434`).replace(/\/$/, '');
 export const VOICE_SERVER_URL = (process.env.EXPO_PUBLIC_VOICE_SERVER_URL || `http://${DEFAULT_HOST}:8000`).replace(/\/$/, '');
