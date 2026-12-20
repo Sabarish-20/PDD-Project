@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, Alert } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, Alert, Modal } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useRouter } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { useStore } from '../../store/useStore';
+import { useStore, JournalEntry } from '../../store/useStore';
 
 const MOODS = [
   { emoji: '😢', label: 'Very Sad', color: '#6B7280' },
@@ -13,9 +14,12 @@ const MOODS = [
 ];
 
 export default function JournalScreen() {
+  const router = useRouter();
   const [entry, setEntry] = useState('');
   const [activeMood, setActiveMood] = useState('😐');
   const [isSaving, setIsSaving] = useState(false);
+  const [saveBanner, setSaveBanner] = useState<string | null>(null);
+  const [selectedJournal, setSelectedJournal] = useState<JournalEntry | null>(null);
 
   const journalEntries = useStore((state) => state.journalEntries);
   const memories = useStore((state) => state.memories);
@@ -93,16 +97,25 @@ export default function JournalScreen() {
     if (!entry.trim()) return;
 
     setIsSaving(true);
+    setSaveBanner(null);
     try {
-      // Update Zustand (which now saves to FastAPI backend)
       await addJournalEntry(entry.trim(), activeMood, selectedDate);
 
       setEntry('');
       setActiveMood('😐');
-      Alert.alert("Saved", "Your journal entry has been saved for " + selectedDate + ".");
+      const msg = `Saved your journal entry for ${selectedDate}.`;
+      setSaveBanner(msg);
+      if (Platform.OS !== 'web') {
+        Alert.alert('Saved', msg);
+      }
+      setTimeout(() => setSaveBanner(null), 3500);
     } catch (error) {
-      console.error("Error saving journal entry:", error);
-      Alert.alert("Error", "Failed to save entry.");
+      console.error('Error saving journal entry:', error);
+      const errMsg = 'Failed to save entry. Please try again.';
+      setSaveBanner(errMsg);
+      if (Platform.OS !== 'web') {
+        Alert.alert('Error', errMsg);
+      }
     } finally {
       setIsSaving(false);
     }
@@ -230,15 +243,23 @@ export default function JournalScreen() {
             <TouchableOpacity
               onPress={handleSaveEntry}
               disabled={isSaving}
-              className={`rounded-xl py-4 items-center justify-center shadow-sm mb-10 ${isSaving ? 'bg-purple-300' : 'bg-purple-600'}`}
+              className={`rounded-xl py-4 items-center justify-center shadow-sm mb-4 ${isSaving ? 'bg-purple-300' : 'bg-purple-600'}`}
             >
               <Text className="text-white text-lg" style={{ fontFamily: 'Inter_700Bold' }}>
                 {isSaving ? 'Saving...' : 'Save Entry'}
               </Text>
             </TouchableOpacity>
 
+            {saveBanner && (
+              <View className="bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 rounded-xl p-3 mb-6">
+                <Text className="text-purple-700 dark:text-purple-300 text-xs text-center" style={{ fontFamily: 'Inter_500Medium' }}>
+                  {saveBanner}
+                </Text>
+              </View>
+            )}
+
             {/* Selected Date Entries */}
-            <Text className="text-lg text-purple-600 dark:text-purple-300 mb-4" style={{ fontFamily: 'Lora_700Bold' }}>
+            <Text className="text-lg text-purple-600 dark:text-purple-300 mb-4 mt-4" style={{ fontFamily: 'Lora_700Bold' }}>
               {selectedDate === todayStr ? 'Today\'s Activity' : 'Activity on ' + selectedDate}
             </Text>
 
@@ -247,7 +268,11 @@ export default function JournalScreen() {
             )}
 
             {selectedEntries.map(item => (
-              <TouchableOpacity key={item.id} className="bg-white dark:bg-slate-900 p-4 rounded-2xl mb-3 shadow-sm border border-gray-100 dark:border-slate-800 flex-row">
+              <TouchableOpacity
+                key={item.id}
+                onPress={() => setSelectedJournal(item)}
+                className="bg-white dark:bg-slate-900 p-4 rounded-2xl mb-3 shadow-sm border border-gray-100 dark:border-slate-800 flex-row"
+              >
                 <Text className="text-2xl mr-3">{item.mood}</Text>
                 <View className="flex-1">
                   <Text className="text-purple-600 dark:text-purple-300 text-xs mb-1" style={{ fontFamily: 'Inter_700Bold' }}>Journal Entry</Text>
@@ -259,7 +284,11 @@ export default function JournalScreen() {
             ))}
 
             {selectedMemories.map(item => (
-              <TouchableOpacity key={item.id} className="bg-white dark:bg-slate-900 p-4 rounded-2xl mb-3 shadow-sm border border-gray-100 dark:border-slate-800 flex-row items-center">
+              <TouchableOpacity
+                key={item.id}
+                onPress={() => router.navigate('/(tabs)/vault')}
+                className="bg-white dark:bg-slate-900 p-4 rounded-2xl mb-3 shadow-sm border border-gray-100 dark:border-slate-800 flex-row items-center"
+              >
                 <View className="w-10 h-10 rounded-full bg-purple-50 dark:bg-slate-800 items-center justify-center mr-3">
                    <MaterialCommunityIcons name={item.type === 'photo' ? 'image' : item.type === 'audio' ? 'microphone' : item.type === 'video' ? 'video' : 'text-box'} size={20} color="#7C5CBF" />
                 </View>
@@ -271,6 +300,34 @@ export default function JournalScreen() {
             ))}
           </View>
         </ScrollView>
+
+        <Modal
+          visible={!!selectedJournal}
+          animationType="fade"
+          transparent
+          onRequestClose={() => setSelectedJournal(null)}
+        >
+          <View className="flex-1 justify-center items-center bg-black/60 px-6">
+            <View className="bg-white dark:bg-slate-900 rounded-3xl p-6 w-full max-h-[75%] border border-gray-100 dark:border-slate-800">
+              <View className="flex-row items-center justify-between mb-4">
+                <View className="flex-row items-center">
+                  <Text className="text-3xl mr-2">{selectedJournal?.mood}</Text>
+                  <Text className="text-purple-600 dark:text-purple-300 font-bold" style={{ fontFamily: 'Inter_700Bold' }}>
+                    {selectedJournal?.date}
+                  </Text>
+                </View>
+                <TouchableOpacity onPress={() => setSelectedJournal(null)} className="p-1">
+                  <MaterialCommunityIcons name="close" size={22} color="#7C5CBF" />
+                </TouchableOpacity>
+              </View>
+              <ScrollView>
+                <Text className="text-slate-700 dark:text-gray-200 text-base leading-7" style={{ fontFamily: 'Inter_400Regular' }}>
+                  {selectedJournal?.preview}
+                </Text>
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );

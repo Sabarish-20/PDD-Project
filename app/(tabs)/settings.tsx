@@ -31,15 +31,15 @@ const SETTING_SECTIONS = [
   {
     title: 'Support & Privacy',
     items: [
-      { id: '5', title: 'Privacy Policy', icon: 'shield-check-outline' },
-      { id: '6', title: 'Crisis Support', icon: 'lifebuoy' },
-      { id: '7', title: 'About GriefBridge', icon: 'information-outline' },
+      { id: '6', title: 'Privacy Policy', icon: 'shield-check-outline' },
+      { id: '7', title: 'Crisis Support', icon: 'lifebuoy' },
+      { id: '8', title: 'About GriefBridge', icon: 'information-outline' },
     ]
   },
   {
     title: 'User Account',
     items: [
-      { id: '8', title: 'Account Settings', icon: 'account-cog-outline' },
+      { id: '9', title: 'Account Settings', icon: 'account-cog-outline' },
     ]
   }
 ];
@@ -123,8 +123,8 @@ export default function SettingsScreen() {
         {/* Logout */}
         <TouchableOpacity
           className="mt-4 mb-8 bg-white dark:bg-slate-900 rounded-2xl p-4 flex-row justify-center items-center shadow-sm border border-gray-100 dark:border-slate-800"
-          onPress={() => {
-            logout();
+          onPress={async () => {
+            await logout();
             router.replace('/(auth)/login');
           }}
         >

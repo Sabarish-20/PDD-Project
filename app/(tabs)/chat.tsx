@@ -1,49 +1,48 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, TextInput, TouchableOpacity, ScrollView, KeyboardAvoidingView, Platform } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, ScrollView, KeyboardAvoidingView, Platform, Image } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import Animated, { useSharedValue, useAnimatedStyle, withRepeat, withTiming, withSequence, SharedValue } from 'react-native-reanimated';
+import { Audio } from 'expo-av';
+import * as Speech from 'expo-speech';
 import { useStore } from '../../store/useStore';
 import { generateAIResponse, Message } from '../../utils/aiUtils';
+import { generateSpeech, getDefaultVoiceId } from '../../utils/elevenLabsUtils';
 
-import { Audio } from 'expo-av';
-import { generateSpeech } from '../../utils/elevenLabsUtils';
-
-// Simple Typing Indicator
 const TypingIndicator = () => {
   const dot1 = useSharedValue(0);
   const dot2 = useSharedValue(0);
   const dot3 = useSharedValue(0);
 
   useEffect(() => {
+    const timers: ReturnType<typeof setTimeout>[] = [];
     const animateDot = (dot: SharedValue<number>, delay: number) => {
-      setTimeout(() => {
+      const t = setTimeout(() => {
         dot.value = withRepeat(
-          withSequence(
-            withTiming(-5, { duration: 300 }),
-            withTiming(0, { duration: 300 })
-          ),
+          withSequence(withTiming(-5, { duration: 300 }), withTiming(0, { duration: 300 })),
           -1,
           true
         );
       }, delay);
+      timers.push(t);
     };
 
     animateDot(dot1, 0);
     animateDot(dot2, 150);
     animateDot(dot3, 300);
+    return () => timers.forEach(clearTimeout);
   }, []);
 
-  const getStyle = (dot: SharedValue<number>) => useAnimatedStyle(() => ({
-    transform: [{ translateY: dot.value }]
-  }));
+  const style1 = useAnimatedStyle(() => ({ transform: [{ translateY: dot1.value }] }));
+  const style2 = useAnimatedStyle(() => ({ transform: [{ translateY: dot2.value }] }));
+  const style3 = useAnimatedStyle(() => ({ transform: [{ translateY: dot3.value }] }));
 
   return (
     <View className="flex-row items-center p-2">
-      <Animated.View className="w-2 h-2 bg-pink-400 rounded-full" style={getStyle(dot1)} />
-      <Animated.View className="w-2 h-2 bg-pink-400 rounded-full ml-1" style={getStyle(dot2)} />
-      <Animated.View className="w-2 h-2 bg-pink-400 rounded-full ml-1" style={getStyle(dot3)} />
+      <Animated.View className="w-2 h-2 bg-pink-400 rounded-full" style={style1} />
+      <Animated.View className="w-2 h-2 bg-pink-400 rounded-full ml-1" style={style2} />
+      <Animated.View className="w-2 h-2 bg-pink-400 rounded-full ml-1" style={style3} />
     </View>
   );
 };
@@ -56,74 +55,96 @@ export default function ChatScreen() {
   const [inputText, setInputText] = useState('');
   const [isTyping, setIsTyping] = useState(false);
   const [isPlaying, setIsPlaying] = useState<number | null>(null);
+  const [isLoadingAudio, setIsLoadingAudio] = useState<number | null>(null);
 
   const starters = [
-    "What would you say about today?",
-    "Tell me a story",
-    "What advice do you have?"
+    'What would you say about today?',
+    'Tell me a story',
+    'What advice do you have?',
   ];
 
   const soundRef = useRef<Audio.Sound | null>(null);
+  const scrollViewRef = useRef<ScrollView | null>(null);
+
+  const stopPlayback = async () => {
+    try {
+      Speech.stop();
+    } catch {}
+    if (soundRef.current) {
+      await soundRef.current.stopAsync().catch(() => {});
+      await soundRef.current.unloadAsync().catch(() => {});
+      soundRef.current = null;
+    }
+    setIsPlaying(null);
+    setIsLoadingAudio(null);
+  };
 
   useEffect(() => {
     return () => {
+      try {
+        Speech.stop();
+      } catch {}
       if (soundRef.current) {
         soundRef.current.unloadAsync().catch(() => {});
       }
     };
   }, []);
 
+  useEffect(() => {
+    const t = setTimeout(() => {
+      scrollViewRef.current?.scrollToEnd({ animated: true });
+    }, 100);
+    return () => clearTimeout(t);
+  }, [messages, isTyping]);
+
   const handleSend = async (text: string) => {
-    if (!text.trim()) return;
-    
-    // Add user message
-    const newMsg: Message = { content: text, role: 'user' };
-    setMessages(prev => [...prev, newMsg]);
+    const trimmed = text.trim();
+    if (!trimmed || isTyping) return;
+
+    const historySnapshot = [...messages];
+    const newMsg: Message = { content: trimmed, role: 'user' };
+    setMessages((prev) => [...prev, newMsg]);
     setInputText('');
     setIsTyping(true);
 
     try {
-      // Pass the current conversation history (excluding the new message which we pass separately)
-      const aiResponseText = await generateAIResponse(profile, memories, messages, text);
-      
+      const aiResponseText = await generateAIResponse(profile, memories, historySnapshot, trimmed);
       setIsTyping(false);
-      setMessages(prev => [...prev, {
-        content: aiResponseText,
-        role: 'assistant'
-      }]);
+      setMessages((prev) => [...prev, { content: aiResponseText, role: 'assistant' }]);
     } catch (error) {
-      console.error("Failed to fetch AI response:", error);
+      console.error('Failed to fetch AI response:', error);
       setIsTyping(false);
-      setMessages(prev => [...prev, {
-        content: "I'm having trouble connecting right now. Can we talk later?",
-        role: 'assistant'
-      }]);
+      setMessages((prev) => [
+        ...prev,
+        { content: "I'm having trouble connecting right now. Can we talk in a moment?", role: 'assistant' },
+      ]);
     }
   };
 
   const playMessage = async (text: string, index: number) => {
-    // Elegant fallback: If the ElevenLabs key doesn't support custom voice cloning (free tier),
-    // we use a highly expressive pre-made ElevenLabs public voice based on the relationship gender.
-    const relationLower = (profile?.relationship || '').toLowerCase().trim();
-    const isMaleRelation = ['father', 'dad', 'grandfather', 'grandpa', 'brother', 'husband', 'uncle', 'son'].includes(relationLower);
-    
-    // 'ErXwobaYiN019PkySvjV' (Antoni - Deep/Empathetic Male) or 'EXAVITQu4vr4xnSDxMaL' (Bella - Soft/Empathetic Female)
-    const fallbackVoiceId = isMaleRelation ? 'ErXwobaYiN019PkySvjV' : 'EXAVITQu4vr4xnSDxMaL';
-    const activeVoiceId = profile?.voiceId || fallbackVoiceId;
+    if (isPlaying === index || isLoadingAudio === index) {
+      await stopPlayback();
+      return;
+    }
+
+    await stopPlayback();
+    setIsLoadingAudio(index);
 
     try {
-      setIsPlaying(index);
+      await Audio.setAudioModeAsync({
+        allowsRecordingIOS: false,
+        playsInSilentModeIOS: true,
+      }).catch(() => {});
 
-      if (soundRef.current) {
-        await soundRef.current.unloadAsync().catch(() => {});
-        soundRef.current = null;
-      }
-
+      const activeVoiceId = profile?.voiceId || getDefaultVoiceId(profile?.relationship);
       const audioUri = await generateSpeech(text, activeVoiceId);
       const { sound } = await Audio.Sound.createAsync({ uri: audioUri });
       soundRef.current = sound;
 
+      setIsLoadingAudio(null);
+      setIsPlaying(index);
       await sound.playAsync();
+
       sound.setOnPlaybackStatusUpdate((status) => {
         if (status.isLoaded && status.didJustFinish) {
           setIsPlaying(null);
@@ -133,56 +154,87 @@ export default function ChatScreen() {
           }
         }
       });
-    } catch (error) {
-      console.error("Playback error:", error);
-      setIsPlaying(null);
-      if (soundRef.current) {
-        soundRef.current.unloadAsync().catch(() => {});
-        soundRef.current = null;
+    } catch (error: any) {
+      console.warn('ElevenLabs TTS failed in chat, using device speech fallback:', error?.message || error);
+      setIsLoadingAudio(null);
+      setIsPlaying(index);
+      try {
+        Speech.speak(text, {
+          language: 'en-US',
+          rate: 0.92,
+          pitch: 0.98,
+          onDone: () => setIsPlaying(null),
+          onStopped: () => setIsPlaying(null),
+          onError: () => setIsPlaying(null),
+        });
+      } catch {
+        setIsPlaying(null);
       }
     }
   };
 
+  const firstName = profile?.name ? profile.name.split(' ')[0] : 'Loved One';
+
   return (
     <SafeAreaView className="flex-1 bg-slate-50 dark:bg-slate-950" edges={['top']}>
-      <KeyboardAvoidingView 
+      <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         className="flex-1"
-        keyboardVerticalOffset={90}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
       >
         {/* Header */}
-        <View className="flex-row items-center px-6 py-4 bg-white dark:bg-slate-900 shadow-sm border-b border-gray-100 dark:border-slate-800 z-10 pt-10">
-          <TouchableOpacity onPress={() => router.back()} className="mr-4 -ml-2 p-2">
+        <View className="flex-row items-center px-6 py-4 bg-white dark:bg-slate-900 shadow-sm border-b border-gray-100 dark:border-slate-800 z-10">
+          <TouchableOpacity
+            onPress={() => {
+              stopPlayback();
+              router.back();
+            }}
+            className="mr-4 -ml-2 p-2"
+          >
             <MaterialCommunityIcons name="arrow-left" size={24} color="#7C5CBF" />
           </TouchableOpacity>
-          <View className="w-10 h-10 rounded-full bg-purple-100 dark:bg-slate-800 items-center justify-center mr-3">
-            <MaterialCommunityIcons name="account" size={24} color="#7C5CBF" />
+          <View className="w-10 h-10 rounded-full bg-purple-100 dark:bg-slate-800 items-center justify-center mr-3 overflow-hidden">
+            {profile?.avatar ? (
+              <Image source={{ uri: profile.avatar }} className="w-full h-full" />
+            ) : (
+              <MaterialCommunityIcons name="account" size={24} color="#7C5CBF" />
+            )}
           </View>
           <View className="flex-1">
-            <Text className="text-lg text-purple-600 dark:text-purple-300" style={{ fontFamily: 'Lora_700Bold' }}>{profile?.name ? profile.name.split(' ')[0] : 'Loved One'}</Text>
+            <Text className="text-lg text-purple-600 dark:text-purple-300" style={{ fontFamily: 'Lora_700Bold' }}>
+              {firstName}
+            </Text>
             <View className="flex-row items-center">
               <View className="w-2 h-2 rounded-full bg-pink-400 mr-1" />
-              <Text className="text-xs text-gray-500 dark:text-gray-400" style={{ fontFamily: 'Inter_500Medium' }}>Memory Mode</Text>
+              <Text className="text-xs text-gray-500 dark:text-gray-400" style={{ fontFamily: 'Inter_500Medium' }}>
+                Memory Mode
+              </Text>
             </View>
           </View>
         </View>
 
         {/* Chat Area */}
-        <ScrollView className="flex-1 px-4 pt-4" contentContainerStyle={{ paddingBottom: 20 }}>
+        <ScrollView
+          ref={scrollViewRef}
+          className="flex-1 px-4 pt-4"
+          contentContainerStyle={{ paddingBottom: 24 }}
+        >
           {messages.length === 0 ? (
             <View className="flex-1 justify-center items-center mt-20">
-              <MaterialCommunityIcons name="message-text-outline" size={48} color="#f472b6" opacity={0.5} className="mb-4" />
-              <Text className="text-gray-500 dark:text-gray-400 mb-6 text-center" style={{ fontFamily: 'Inter_400Regular' }}>
-                Start a conversation with {profile?.name ? profile.name.split(' ')[0] : 'your loved one'}'s memory persona.
+              <MaterialCommunityIcons name="message-text-outline" size={48} color="#f472b6" style={{ opacity: 0.5, marginBottom: 16 }} />
+              <Text className="text-gray-500 dark:text-gray-400 mb-6 text-center px-6" style={{ fontFamily: 'Inter_400Regular' }}>
+                Start a conversation with {firstName}'s memory persona.
               </Text>
               <View className="w-full flex-row flex-wrap justify-center gap-2">
                 {starters.map((starter, index) => (
-                  <TouchableOpacity 
+                  <TouchableOpacity
                     key={index}
                     onPress={() => handleSend(starter)}
                     className="bg-white dark:bg-slate-900 border border-purple-100 dark:border-slate-800 rounded-full px-4 py-2 mb-2 shadow-sm"
                   >
-                    <Text className="text-purple-600 dark:text-purple-300 text-sm" style={{ fontFamily: 'Inter_500Medium' }}>{starter}</Text>
+                    <Text className="text-purple-600 dark:text-purple-300 text-sm" style={{ fontFamily: 'Inter_500Medium' }}>
+                      {starter}
+                    </Text>
                   </TouchableOpacity>
                 ))}
               </View>
@@ -190,38 +242,55 @@ export default function ChatScreen() {
           ) : (
             <View className="flex-1">
               {messages.map((msg, idx) => (
-                <View key={idx.toString()} className={`mb-4 max-w-[80%] ${msg.role === 'user' ? 'self-end' : 'self-start'}`}>
+                <View key={idx.toString()} className={`mb-4 max-w-[82%] ${msg.role === 'user' ? 'self-end' : 'self-start'}`}>
                   {msg.role === 'assistant' && (
-                    <Text className="text-xs text-gray-500 dark:text-gray-400 mb-1 ml-1" style={{ fontFamily: 'Inter_500Medium' }}>{profile?.name ? profile.name.split(' ')[0] : 'Loved One'}</Text>
+                    <Text className="text-xs text-gray-500 dark:text-gray-400 mb-1 ml-1" style={{ fontFamily: 'Inter_500Medium' }}>
+                      {firstName}
+                    </Text>
                   )}
-                  <View className={`p-4 rounded-2xl ${msg.role === 'user' ? 'bg-purple-600 dark:bg-purple-600 rounded-tr-sm' : 'bg-white dark:bg-slate-900 rounded-tl-sm shadow-sm border border-gray-100 dark:border-slate-800'}`}>
-                    <Text className={`text-base ${msg.role === 'user' ? 'text-white' : 'text-[#2D2D2D] dark:text-gray-200'}`} style={{ fontFamily: 'Inter_400Regular' }}>
+                  <View
+                    className={`p-4 rounded-2xl ${
+                      msg.role === 'user'
+                        ? 'bg-purple-600 rounded-tr-sm'
+                        : 'bg-white dark:bg-slate-900 rounded-tl-sm shadow-sm border border-gray-100 dark:border-slate-800'
+                    }`}
+                  >
+                    <Text
+                      className={`text-base ${msg.role === 'user' ? 'text-white' : 'text-[#2D2D2D] dark:text-gray-200'}`}
+                      style={{ fontFamily: 'Inter_400Regular' }}
+                    >
                       {msg.content}
                     </Text>
-                    {msg.role === 'assistant' && profile?.voiceId && (
-                      <TouchableOpacity 
+                    {msg.role === 'assistant' && (
+                      <TouchableOpacity
                         onPress={() => playMessage(msg.content, idx)}
-                        className="mt-2 flex-row items-center self-end"
-                        disabled={isPlaying === idx}
+                        className="mt-2 flex-row items-center self-end bg-purple-50 dark:bg-slate-800 px-2.5 py-1 rounded-full"
                       >
-                        <MaterialCommunityIcons 
-                          name={isPlaying === idx ? "loading" : "volume-high"} 
-                          size={18} 
-                          color="#7C5CBF" 
-                          className={isPlaying === idx ? "animate-spin" : ""}
+                        <MaterialCommunityIcons
+                          name={
+                            isLoadingAudio === idx
+                              ? 'loading'
+                              : isPlaying === idx
+                              ? 'stop-circle-outline'
+                              : 'volume-high'
+                          }
+                          size={16}
+                          color="#7C5CBF"
                         />
                         <Text className="text-xs text-purple-600 dark:text-purple-300 ml-1" style={{ fontFamily: 'Inter_500Medium' }}>
-                          {isPlaying === idx ? "Generating..." : "Listen"}
+                          {isLoadingAudio === idx ? 'Loading...' : isPlaying === idx ? 'Stop' : 'Listen'}
                         </Text>
                       </TouchableOpacity>
                     )}
                   </View>
                 </View>
               ))}
-              
+
               {isTyping && (
                 <View className="self-start mb-4 max-w-[80%]">
-                  <Text className="text-xs text-gray-500 dark:text-gray-400 mb-1 ml-1" style={{ fontFamily: 'Inter_500Medium' }}>{profile?.name ? profile.name.split(' ')[0] : 'Loved One'}</Text>
+                  <Text className="text-xs text-gray-500 dark:text-gray-400 mb-1 ml-1" style={{ fontFamily: 'Inter_500Medium' }}>
+                    {firstName}
+                  </Text>
                   <View className="bg-white dark:bg-slate-900 p-3 rounded-2xl rounded-tl-sm shadow-sm border border-gray-100 dark:border-slate-800 w-16">
                     <TypingIndicator />
                   </View>
@@ -232,7 +301,7 @@ export default function ChatScreen() {
         </ScrollView>
 
         {/* Input Area */}
-        <View 
+        <View
           className="px-4 pt-3 bg-white dark:bg-slate-900 border-t border-gray-100 dark:border-slate-800"
           style={{ paddingBottom: Math.max(insets.bottom, 12) }}
         >
@@ -240,20 +309,25 @@ export default function ChatScreen() {
             <TextInput
               value={inputText}
               onChangeText={setInputText}
-              placeholder={`Message ${profile?.name ? profile.name.split(' ')[0] : 'Loved One'}...`}
+              placeholder={`Message ${firstName}...`}
               placeholderTextColor="#9CA3AF"
+              returnKeyType="send"
+              onSubmitEditing={() => handleSend(inputText)}
               className="flex-1 bg-slate-50 dark:bg-slate-950 border border-purple-100 dark:border-slate-800 rounded-full px-5 py-3 text-base mr-2 text-slate-800 dark:text-gray-200"
               style={{ fontFamily: 'Inter_400Regular' }}
             />
-            <TouchableOpacity 
+            <TouchableOpacity
               onPress={() => handleSend(inputText)}
-              className="w-12 h-12 bg-purple-600 rounded-full items-center justify-center shadow-sm"
+              disabled={!inputText.trim() || isTyping}
+              className={`w-12 h-12 rounded-full items-center justify-center shadow-sm ${
+                !inputText.trim() || isTyping ? 'bg-purple-300' : 'bg-purple-600'
+              }`}
             >
               <MaterialCommunityIcons name="send" size={20} color="#FFF" />
             </TouchableOpacity>
           </View>
-          <Text className="text-center text-[10px] text-gray-500 dark:text-gray-500 mt-2" style={{ fontFamily: 'Inter_400Regular' }}>
-            Responses inspired by {profile?.name ? profile.name.split(' ')[0] : 'your loved one'}'s memories
+          <Text className="text-center text-[10px] text-gray-500 mt-2" style={{ fontFamily: 'Inter_400Regular' }}>
+            Responses inspired by {firstName}'s memories
           </Text>
         </View>
       </KeyboardAvoidingView>

@@ -13,27 +13,40 @@ export default function CreateProfileScreen() {
   const [step, setStep] = useState(1);
   const totalSteps = 6;
 
-  // Form State
-  const [name, setName] = useState('');
-  const [relationship, setRelationship] = useState('');
-  const [traits, setTraits] = useState<string[]>([]);
+  const existingProfile = useStore((state) => state.profile);
+  const saveProfile = useStore((state) => state.saveProfile);
+  const completeOnboarding = useStore((state) => state.completeOnboarding);
+
+  const initialSelectedTraits = Array.isArray(existingProfile?.traits)
+    ? existingProfile.traits
+    : existingProfile?.traits?.selected || [];
+
+  // Form State (prefilled when editing an existing profile)
+  const [name, setName] = useState(existingProfile?.name || '');
+  const [relationship, setRelationship] = useState(existingProfile?.relationship || '');
+  const [traits, setTraits] = useState<string[]>(initialSelectedTraits);
   const [phrase, setPhrase] = useState('');
-  const [phrases, setPhrases] = useState<string[]>([]);
-  const [avatar, setAvatar] = useState<string | undefined>(undefined);
+  const [phrases, setPhrases] = useState<string[]>(existingProfile?.phrases || []);
+  const [avatar, setAvatar] = useState<string | undefined>(existingProfile?.avatar);
   const [voiceFile, setVoiceFile] = useState<string | undefined>(undefined);
   const [voiceFileName, setVoiceFileName] = useState<string | undefined>(undefined);
-  const [personalityDesc, setPersonalityDesc] = useState('');
-  const [speakingStyle, setSpeakingStyle] = useState('');
-  const [specialAdvice, setSpecialAdvice] = useState('');
-  const [coreMemory, setCoreMemory] = useState('');
+  const [personalityDesc, setPersonalityDesc] = useState(
+    !Array.isArray(existingProfile?.traits) ? existingProfile?.traits?.personalityDesc || '' : ''
+  );
+  const [speakingStyle, setSpeakingStyle] = useState(
+    !Array.isArray(existingProfile?.traits) ? existingProfile?.traits?.speakingStyle || '' : ''
+  );
+  const [specialAdvice, setSpecialAdvice] = useState(
+    !Array.isArray(existingProfile?.traits) ? existingProfile?.traits?.specialAdvice || '' : ''
+  );
+  const [coreMemory, setCoreMemory] = useState(
+    !Array.isArray(existingProfile?.traits) ? existingProfile?.traits?.coreMemory || '' : ''
+  );
   const [isLoading, setIsLoading] = useState(false);
 
   const personalityTraits = [
     'Funny', 'Warm', 'Serious', 'Wise', 'Energetic', 'Calm', 'Adventurous', 'Creative'
   ];
-
-  const saveProfile = useStore((state) => state.saveProfile);
-  const completeOnboarding = useStore((state) => state.completeOnboarding);
 
   const handleNext = async () => {
     if (step < totalSteps) {
@@ -41,55 +54,52 @@ export default function CreateProfileScreen() {
     } else {
       setIsLoading(true);
       try {
-        // 1. Upload Avatar if selected
-        let avatarUrl = '';
-        if (avatar) {
+        // 1. Upload Avatar if a new local photo is selected
+        let avatarUrl = existingProfile?.avatar || '';
+        if (avatar && avatar !== existingProfile?.avatar) {
           try {
             avatarUrl = await uploadFileToBackend(avatar);
           } catch (uploadErr) {
-            console.error("Avatar upload failed, continuing without avatar:", uploadErr);
+            console.error("Avatar upload failed, continuing without new avatar:", uploadErr);
           }
         }
 
-        // 2. Upload Voice Model if selected
-        let voiceUrl = '';
-        let voiceId = '';
+        // 2. Upload Voice Model if a new voice file is selected
+        let voiceUrl = existingProfile?.voiceModelUrl || '';
+        let voiceId = existingProfile?.voiceId || '';
         if (voiceFile) {
           try {
-            // A. Upload to Supabase for storage
             voiceUrl = await uploadFileToBackend(voiceFile);
-            
-            // B. Create Voice Clone on ElevenLabs
+
             try {
               const { createElevenLabsVoice } = await import('../utils/elevenLabsUtils');
               voiceId = await createElevenLabsVoice(name || 'Loved One', voiceFile);
             } catch (elError) {
-              console.error("ElevenLabs voice cloning failed:", elError);
-              // We continue even if ElevenLabs fails, as the Supabase storage succeeded
+              console.warn("ElevenLabs voice cloning skipped (free tier uses expressive preset voice):", elError);
             }
           } catch (uploadErr) {
             console.error("Voice upload failed, continuing without voice:", uploadErr);
           }
         }
 
-        // 3. Create Document
+        // 3. Build profile payload mapped in store to live Supabase schema
         const profileData = {
-          name: name || 'Loved One',
-          relationship: relationship || 'Father',
+          id: existingProfile?.id,
+          name: name.trim() || 'Loved One',
+          relationship: relationship.trim() || 'Loved One',
           traits: {
-            selected: traits.length > 0 ? traits : ['Funny', 'Warm'],
+            selected: traits.length > 0 ? traits : ['Warm', 'Wise'],
             personalityDesc: personalityDesc.trim(),
             speakingStyle: speakingStyle.trim(),
             specialAdvice: specialAdvice.trim(),
             coreMemory: coreMemory.trim()
           },
-          phrases: phrases.length > 0 ? phrases : ["That's the ticket!"],
-          avatar: avatarUrl || avatar,
+          phrases: phrases.length > 0 ? phrases : ["I'm always proud of you."],
+          avatar: avatarUrl || undefined,
           voiceModelUrl: voiceUrl,
           voiceId: voiceId
         };
 
-        // Save to FastAPI Backend
         await saveProfile(profileData);
         completeOnboarding();
 
@@ -373,6 +383,9 @@ export default function CreateProfileScreen() {
                 <View key={i} className="flex-row items-center bg-white dark:bg-slate-900 p-4 rounded-xl border border-gray-100 dark:border-slate-800 mb-2">
                   <MaterialCommunityIcons name="format-quote-close" size={20} color="#f472b6" className="mr-2" />
                   <Text className="flex-1 text-purple-600 dark:text-gray-200 text-base" style={{ fontFamily: 'Inter_500Medium' }}>{p}</Text>
+                  <TouchableOpacity onPress={() => setPhrases(phrases.filter((_, idx) => idx !== i))} className="p-1">
+                    <MaterialCommunityIcons name="close-circle-outline" size={20} color="#9CA3AF" />
+                  </TouchableOpacity>
                 </View>
               ))}
             </View>

@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import { encode } from 'base64-arraybuffer';
 
@@ -6,10 +7,21 @@ const ELEVENLABS_API_KEY = process.env.EXPO_PUBLIC_ELEVENLABS_API_KEY;
 const API_URL = 'https://api.elevenlabs.io/v1';
 
 /**
+ * Selects a warm, expressive pre-made ElevenLabs voice ID matching the relationship.
+ */
+export const getDefaultVoiceId = (relationship?: string): string => {
+  const relationLower = (relationship || '').toLowerCase().trim();
+  const isMaleRelation = [
+    'father', 'dad', 'papa', 'appa', 'grandfather', 'grandpa', 'thatha',
+    'brother', 'husband', 'uncle', 'son', 'friend (male)', 'boyfriend',
+  ].includes(relationLower);
+  // Antoni (warm male) / Bella (soft female)
+  return isMaleRelation ? 'ErXwobaYiN019PkySvjV' : 'EXAVITQu4vr4xnSDxMaL';
+};
+
+/**
  * Creates a cloned voice on ElevenLabs using an audio file.
- * @param name The name of the voice (usually the loved one's name)
- * @param fileUri The local URI of the audio file to clone from
- * @returns The voice_id from ElevenLabs
+ * Note: Requires a paid ElevenLabs plan (Instant Voice Cloning).
  */
 export const createElevenLabsVoice = async (name: string, fileUri: string): Promise<string> => {
   if (!ELEVENLABS_API_KEY) {
@@ -20,14 +32,22 @@ export const createElevenLabsVoice = async (name: string, fileUri: string): Prom
     const formData = new FormData();
     formData.append('name', name);
     formData.append('description', `Cloned voice for ${name} - GriefBridge`);
-    
-    // In React Native, we append the file like this
-    const fileExtension = fileUri.split('.').pop() || 'mp3';
-    formData.append('files', {
-      uri: fileUri,
-      name: `sample.${fileExtension}`,
-      type: `audio/${fileExtension === 'mp3' ? 'mpeg' : fileExtension}`,
-    } as any);
+
+    const cleanUri = fileUri.split('?')[0];
+    const fileExtension = cleanUri.split('.').pop()?.toLowerCase() || 'mp3';
+    const mimeType = fileExtension === 'mp3' ? 'audio/mpeg' : `audio/${fileExtension}`;
+
+    if (Platform.OS === 'web') {
+      const res = await fetch(fileUri);
+      const blob = await res.blob();
+      formData.append('files', blob, `sample.${fileExtension}`);
+    } else {
+      formData.append('files', {
+        uri: fileUri,
+        name: `sample.${fileExtension}`,
+        type: mimeType,
+      } as any);
+    }
 
     const response = await axios.post(`${API_URL}/voices/add`, formData, {
       headers: {
@@ -39,15 +59,16 @@ export const createElevenLabsVoice = async (name: string, fileUri: string): Prom
     return response.data.voice_id;
   } catch (error: any) {
     console.error('ElevenLabs Create Voice Error:', error.response?.data || error.message);
-    throw new Error('Failed to create cloned voice. Ensure your audio sample is clear and your API key is valid.');
+    throw new Error(
+      error.response?.data?.detail?.message ||
+        'Failed to create cloned voice. Instant voice cloning requires a paid ElevenLabs plan.'
+    );
   }
 };
 
 /**
- * Generates speech from text using a specific voice ID.
- * @param text The text to convert to speech
- * @param voiceId The ElevenLabs voice_id
- * @returns Local URI of the generated audio file
+ * Generates speech from text using a specific ElevenLabs voice ID.
+ * Works on both iOS/Android (cached MP3 file) and Web (Blob URL).
  */
 export const generateSpeech = async (text: string, voiceId: string): Promise<string> => {
   if (!ELEVENLABS_API_KEY) {
@@ -71,10 +92,15 @@ export const generateSpeech = async (text: string, voiceId: string): Promise<str
           'Content-Type': 'application/json',
         },
         responseType: 'arraybuffer',
+        timeout: 20000,
       }
     );
 
-    // Save the audio to a temporary file
+    if (Platform.OS === 'web') {
+      const blob = new Blob([response.data], { type: 'audio/mpeg' });
+      return URL.createObjectURL(blob);
+    }
+
     const path = `${FileSystem.cacheDirectory}elevenlabs-${Date.now()}.mp3`;
     const base64Data = encode(response.data);
     await FileSystem.writeAsStringAsync(path, base64Data, {
@@ -86,10 +112,7 @@ export const generateSpeech = async (text: string, voiceId: string): Promise<str
     let errorMessage = error.message;
     if (error.response?.data) {
       try {
-        // Since responseType is 'arraybuffer', Axios wraps the JSON error string in a binary buffer.
-        // We decode it back to read the exact ElevenLabs error detail.
-        const arrayBuffer = error.response.data;
-        const uint8Array = new Uint8Array(arrayBuffer);
+        const uint8Array = new Uint8Array(error.response.data);
         let decodedText = '';
         for (let i = 0; i < uint8Array.length; i++) {
           decodedText += String.fromCharCode(uint8Array[i]);

@@ -4,7 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useStore } from '../../store/useStore';
-import { Audio } from 'expo-av';
+import { Audio, Video, ResizeMode } from 'expo-av';
 
 const { width } = Dimensions.get('window');
 
@@ -42,6 +42,11 @@ export default function VaultScreen() {
     }
 
     try {
+      await Audio.setAudioModeAsync({
+        allowsRecordingIOS: false,
+        playsInSilentModeIOS: true,
+      }).catch(() => {});
+
       const { sound } = await Audio.Sound.createAsync(
         { uri },
         { shouldPlay: true }
@@ -302,12 +307,14 @@ export default function VaultScreen() {
                 )}
 
                 {selectedMemory?.type === 'video' && selectedMemory?.content && (
-                  <View className="w-full h-64 bg-slate-950 items-center justify-center">
-                    <MaterialCommunityIcons name="video" size={64} color="#E8A0BF" className="mb-4" />
-                    <TouchableOpacity className="bg-purple-600 px-6 py-3 rounded-full flex-row items-center shadow-sm">
-                      <MaterialCommunityIcons name="play" size={20} color="#FFF" />
-                      <Text className="text-white font-bold ml-1.5">Play Video</Text>
-                    </TouchableOpacity>
+                  <View className="w-full h-64 bg-black items-center justify-center overflow-hidden rounded-2xl">
+                    <Video
+                      source={{ uri: selectedMemory.content }}
+                      style={{ width: '100%', height: '100%' }}
+                      useNativeControls
+                      resizeMode={ResizeMode.CONTAIN}
+                      shouldPlay={false}
+                    />
                   </View>
                 )}
               </View>

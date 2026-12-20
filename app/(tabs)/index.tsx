@@ -20,7 +20,12 @@ export default function DashboardScreen() {
   );
 
   const today = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
-  const randomMemory = memories && memories.length > 0 ? memories[Math.floor(Math.random() * memories.length)] : null;
+  const randomMemory = React.useMemo(() => {
+    if (!memories || memories.length === 0) return null;
+    // Deterministic daily pick so the card doesn't flicker on re-render
+    const dayIndex = new Date().getDate() % memories.length;
+    return memories[dayIndex];
+  }, [memories]);
 
   return (
     <ScrollView 
@@ -51,8 +56,8 @@ export default function DashboardScreen() {
           onPress={() => router.push('/create-profile')}
           className="bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-sm border border-gray-100 dark:border-slate-800 mb-8 items-center relative overflow-hidden"
         >
-          <View className="absolute top-0 right-0 w-32 h-32 bg-purple-50 rounded-bl-full" />
-          <View className="absolute bottom-0 left-0 w-24 h-24 bg-purple-50 rounded-tr-full" />
+          <View className="absolute top-0 right-0 w-32 h-32 bg-purple-50 dark:bg-purple-950/30 rounded-bl-full" />
+          <View className="absolute bottom-0 left-0 w-24 h-24 bg-purple-50 dark:bg-purple-950/30 rounded-tr-full" />
 
           <View className="w-24 h-24 rounded-full bg-purple-100 items-center justify-center mb-4 border-4 border-white shadow-sm overflow-hidden">
             {profile?.avatar ? (

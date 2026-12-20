@@ -1,11 +1,9 @@
 import React, { useState, useRef } from 'react';
-import { View, Text, FlatList, TouchableOpacity, Dimensions, ViewToken } from 'react-native';
+import { View, Text, FlatList, TouchableOpacity, useWindowDimensions, ViewToken } from 'react-native';
 import { useRouter } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import Animated, { useSharedValue, useAnimatedStyle, withTiming } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated';
 import { useStore } from '../store/useStore';
-
-const { width } = Dimensions.get('window');
 
 const SLIDES = [
   {
@@ -28,7 +26,7 @@ const SLIDES = [
   },
 ];
 
-const Dot = ({ index, currentIndex }: { index: number, currentIndex: number }) => {
+const Dot = ({ index, currentIndex }: { index: number; currentIndex: number }) => {
   const animatedStyle = useAnimatedStyle(() => {
     return {
       width: withTiming(currentIndex === index ? 24 : 8, { duration: 300 }),
@@ -48,12 +46,13 @@ const Dot = ({ index, currentIndex }: { index: number, currentIndex: number }) =
 
 export default function OnboardingScreen() {
   const router = useRouter();
+  const { width } = useWindowDimensions();
   const [currentIndex, setCurrentIndex] = useState(0);
   const flatListRef = useRef<FlatList>(null);
 
   const onViewableItemsChanged = useRef(({ viewableItems }: { viewableItems: ViewToken[] }) => {
-    if (viewableItems[0]) {
-      setCurrentIndex(viewableItems[0].index || 0);
+    if (viewableItems[0]?.index != null) {
+      setCurrentIndex(viewableItems[0].index);
     }
   }).current;
 
@@ -61,7 +60,9 @@ export default function OnboardingScreen() {
 
   const handleNext = () => {
     if (currentIndex < SLIDES.length - 1) {
-      flatListRef.current?.scrollToIndex({ index: currentIndex + 1 });
+      const nextIndex = currentIndex + 1;
+      setCurrentIndex(nextIndex);
+      flatListRef.current?.scrollToOffset({ offset: nextIndex * width, animated: true });
     } else {
       completeOnboarding();
       router.replace('/(auth)/login');
@@ -94,6 +95,7 @@ export default function OnboardingScreen() {
         showsHorizontalScrollIndicator={false}
         onViewableItemsChanged={onViewableItemsChanged}
         viewabilityConfig={{ viewAreaCoveragePercentThreshold: 50 }}
+        getItemLayout={(_, index) => ({ length: width, offset: width * index, index })}
         bounces={false}
         renderItem={({ item }) => (
           <View style={{ width }} className="items-center justify-center px-8 flex-1">
@@ -103,7 +105,7 @@ export default function OnboardingScreen() {
             <Text className="text-3xl text-center text-purple-600 dark:text-purple-300 mb-4" style={{ fontFamily: 'Lora_700Bold' }}>
               {item.title}
             </Text>
-            <Text className="text-base text-center text-gray-500 dark:text-gray-400 leading-relaxed" style={{ fontFamily: 'Inter_400Regular' }}>
+            <Text className="text-base text-center text-gray-500 dark:text-gray-400 leading-relaxed max-w-md" style={{ fontFamily: 'Inter_400Regular' }}>
               {item.description}
             </Text>
           </View>

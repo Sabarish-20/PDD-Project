@@ -56,25 +56,34 @@ export default function AddMemoryScreen() {
     setIsLoading(true);
     try {
       // 1. Upload Media
-      let contentUrl = textStory;
+      let contentUrl = textStory.trim();
       if (activeType !== 'story' && mediaUri) {
         try {
           contentUrl = await uploadFileToBackend(mediaUri);
         } catch (uploadErr) {
-          console.error("Memory media upload failed, continuing without media:", uploadErr);
-          contentUrl = mediaUri; // Fallback to local URI so UI doesn't crash completely
+          console.error("Memory media upload failed:", uploadErr);
+          Alert.alert(
+            "Upload Failed",
+            "Could not upload this file to cloud storage. Please check your connection and try again."
+          );
+          setIsLoading(false);
+          return;
         }
       }
 
-      const memoryData: any = {
-        type: activeType === 'voice' ? 'audio' : activeType === 'story' ? 'text' : activeType,
-        title: caption || 'Untitled Memory',
+      const trimmedSharedBy = sharedBy.trim();
+      const baseTitle = caption.trim() || 'Untitled Memory';
+      const fullTitle = trimmedSharedBy ? `${baseTitle} (shared by ${trimmedSharedBy})` : baseTitle;
+
+      const memoryData = {
+        type: (activeType === 'voice' ? 'audio' : activeType === 'story' ? 'text' : activeType) as 'photo' | 'video' | 'audio' | 'text',
+        title: fullTitle,
         content: contentUrl || 'Uploaded File',
         emotion: activeEmotion,
         date: formattedDate
       };
 
-      // 2. Save via Zustand (hits FastAPI)
+      // 2. Save to Supabase via Zustand
       await addMemory(memoryData);
 
       router.back();

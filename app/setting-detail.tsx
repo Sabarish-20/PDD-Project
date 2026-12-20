@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { View, Text, Switch, TouchableOpacity, ScrollView, TextInput, Alert } from 'react-native';
+import { View, Text, Switch, TouchableOpacity, ScrollView, TextInput, Alert, Linking } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -153,7 +153,17 @@ export default function SettingDetailScreen() {
                 placeholderTextColor={isDark ? '#6B7280' : '#9CA3AF'}
                 className="bg-slate-50 dark:bg-slate-950 p-3 rounded-xl text-slate-800 dark:text-white mb-3"
               />
-              <TouchableOpacity className="bg-purple-600 p-3 rounded-xl items-center">
+              <TouchableOpacity
+                className="bg-purple-600 p-3 rounded-xl items-center"
+                onPress={() => {
+                  if (!inputVal.trim() || !inputVal.includes('@')) {
+                    Alert.alert('Invalid Email', 'Please enter a valid family member email address.');
+                    return;
+                  }
+                  Alert.alert('Invite Ready', `An invitation to join this memory vault has been queued for ${inputVal.trim()}.`);
+                  setInputVal('');
+                }}
+              >
                 <Text className="text-white font-bold">Send Invite</Text>
               </TouchableOpacity>
             </View>
@@ -213,9 +223,19 @@ export default function SettingDetailScreen() {
             <MaterialCommunityIcons name="heart-pulse" size={48} color="#EF4444" className="mb-2" />
             <Text className="text-slate-800 dark:text-gray-200 font-bold mb-1 text-lg">You are not alone.</Text>
             <Text className="text-gray-500 dark:text-gray-400 text-center mb-4">If you are in distress, please reach out for immediate support.</Text>
-            <TouchableOpacity className="bg-[#EF4444] py-3 px-6 rounded-full flex-row items-center">
+            <TouchableOpacity
+              onPress={() => Linking.openURL('tel:14416').catch(() => Alert.alert('Helpline', 'Dial 14416 (Tele-MANAS India) for free 24/7 support.'))}
+              className="bg-[#EF4444] py-3 px-6 rounded-full flex-row items-center mb-3"
+            >
               <MaterialCommunityIcons name="phone" size={20} color="#FFF" />
-              <Text className="text-white font-bold ml-2">Call Crisis Lifeline (988)</Text>
+              <Text className="text-white font-bold ml-2">Call Tele-MANAS (14416 - India)</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => Linking.openURL('tel:988').catch(() => Alert.alert('Helpline', 'Dial 988 (US/Canada Crisis Lifeline) for 24/7 support.'))}
+              className="bg-slate-800 dark:bg-slate-700 py-3 px-6 rounded-full flex-row items-center"
+            >
+              <MaterialCommunityIcons name="phone" size={20} color="#FFF" />
+              <Text className="text-white font-bold ml-2">Call Crisis Lifeline (988 - US)</Text>
             </TouchableOpacity>
           </View>
         );

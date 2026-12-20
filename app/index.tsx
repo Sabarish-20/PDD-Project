@@ -24,9 +24,9 @@ export default function SplashScreenComponent() {
     opacity.value = withTiming(1, { duration: 1000, easing: Easing.out(Easing.ease) });
     scale.value = withTiming(1, { duration: 1000, easing: Easing.out(Easing.ease) });
 
-    // Navigate to appropriate screen after 2.5 seconds
+    // Navigate to appropriate screen after 2.5 seconds (read latest auth state, avoiding stale closure)
     const timer = setTimeout(() => {
-      if (isAuthenticated) {
+      if (useStore.getState().isAuthenticated) {
         router.replace('/(tabs)/');
       } else {
         router.replace('/onboarding');
@@ -44,7 +44,7 @@ export default function SplashScreenComponent() {
   });
 
   return (
-    <View className="flex-1 bg-slate-50 items-center justify-center">
+    <View className="flex-1 bg-slate-50 dark:bg-slate-950 items-center justify-center">
       <Animated.View style={[animatedStyle, { alignItems: 'center' }]}>
         {/* Candle Flame SVG */}
         <Svg width="80" height="80" viewBox="0 0 24 24" fill="none">
