@@ -396,7 +396,7 @@ export default function VoiceScreen() {
                   {voiceSource && (
                     <Text className="text-[10px] text-gray-400">
                       {voiceSource === 'local-clone'
-                        ? 'Cloned Voice (f5-tts-mlx)'
+                        ? 'Cloned Voice (Qwen3-TTS)'
                         : voiceSource === 'elevenlabs'
                         ? 'ElevenLabs Voice'
                         : 'Device Voice Fallback'}

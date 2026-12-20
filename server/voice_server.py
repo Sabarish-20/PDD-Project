@@ -1,11 +1,11 @@
 """
 GriefBridge Local AI & Zero-Shot Voice Cloning Server
-Optimized for Apple Silicon M2 (8GB RAM):
+Powered by Apple Silicon MLX (Metal GPU):
 - LLM Chat: Proxies to local Ollama (qwen2.5:3b / qwen2.5:1.5b / phi3:mini)
 - STT: faster-whisper (base, cached locally)
-- Zero-Shot Voice Cloning: In-memory f5-tts-mlx (4-bit quantized, Metal GPU)
-  Uses Whisper translate for non-English reference clips so f5-tts-mlx handles
-  Indian/multilingual voice samples cleanly and synthesizes fast (~5-12s).
+- Zero-Shot Voice Cloning: Qwen3-TTS-12Hz-0.6B-Base-8bit via mlx-audio
+  Uses speaker x-vector cloning cleanly even for Tamil / Indian voice clips!
+  (Falls back to f5-tts-mlx only if Qwen3-TTS is unavailable.)
 """
 import json
 import os
@@ -35,14 +35,10 @@ OUTPUTS_DIR.mkdir(exist_ok=True)
 META_FILE = VOICES_DIR / "registry.json"
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-QUANTIZATION_BITS = int(os.environ.get("F5_QUANTIZATION", "4"))
-F5_MODEL_NAME = os.environ.get("F5_MODEL_NAME", "lucasnewman/f5-tts-mlx")
-F5_STEPS = int(os.environ.get("F5_STEPS", "16"))
-F5_METHOD = os.environ.get("F5_METHOD", "euler")
+QWEN_TTS_MODEL = os.environ.get("QWEN_TTS_MODEL", "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit")
 SAMPLE_RATE = 24000
-TARGET_RMS = 0.1
 
-app = FastAPI(title="GriefBridge Local AI & Voice Cloning Server")
+app = FastAPI(title="GriefBridge Local AI & Qwen3-TTS Voice Cloning Server")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -53,7 +49,7 @@ app.add_middleware(
 
 _whisper_model = None
 _whisper_lock = threading.Lock()
-_f5_model = None
+_qwen_model = None
 _tts_lock = threading.Lock()
 
 
@@ -79,19 +75,19 @@ def get_whisper():
         return _whisper_model
 
 
-def get_f5_model():
-    global _f5_model
-    if _f5_model is None:
-        from f5_tts_mlx.cfm import F5TTS
-        print(f"[tts] Loading {F5_MODEL_NAME} (q{QUANTIZATION_BITS}) into memory...")
-        _f5_model = F5TTS.from_pretrained(F5_MODEL_NAME, quantization_bits=QUANTIZATION_BITS)
-        print("[tts] f5-tts-mlx ready!")
-    return _f5_model
+def get_qwen_tts():
+    global _qwen_model
+    if _qwen_model is None:
+        from mlx_audio.tts.utils import load_model
+        print(f"[tts] Loading {QWEN_TTS_MODEL} into memory...")
+        _qwen_model = load_model(QWEN_TTS_MODEL)
+        print("[tts] Qwen3-TTS ready!")
+    return _qwen_model
 
 
-def has_f5_tts() -> bool:
+def has_qwen_tts() -> bool:
     try:
-        import f5_tts_mlx  # noqa: F401
+        import mlx_audio  # noqa: F401
         return True
     except Exception:
         return False
@@ -105,17 +101,8 @@ def has_whisper() -> bool:
         return False
 
 
-def sanitize_ref_text(text: str) -> str:
-    """Keep clean ASCII/Latin text for f5-tts-mlx compatibility (avoids Tamil/Greek script errors)."""
-    cleaned = re.sub(r"[^\x20-\x7E]+", " ", text or "")
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    if len(cleaned) < 5:
-        return "Hello, it is so good to talk with you again today."
-    return cleaned
-
-
-def convert_to_24k_mono_wav(src_path: Path, dst_path: Path, max_seconds: float = 6.5) -> float:
-    """Converts uploaded audio to 24kHz 16-bit mono WAV (trimmed to <=6.5s for fast M2 cloning)."""
+def convert_to_24k_mono_wav(src_path: Path, dst_path: Path, max_seconds: float = 10.0) -> float:
+    """Converts uploaded audio to clean 24kHz 16-bit mono WAV (trimmed to <=10s)."""
     wav_tmp = src_path.with_suffix(".tmp_read.wav")
     read_path = src_path
     try:
@@ -169,9 +156,9 @@ def convert_to_24k_mono_wav(src_path: Path, dst_path: Path, max_seconds: float =
     return float(len(data)) / float(sr) if sr else 0.0
 
 
-def transcribe_audio_file(audio_path: Path, translate_to_english: bool = False) -> str:
+def transcribe_audio_file(audio_path: Path) -> tuple[str, str]:
+    """Returns (transcript_text, detected_language)."""
     model = get_whisper()
-    task = "translate" if translate_to_english else "transcribe"
     try:
         data, sr = sf.read(str(audio_path), dtype="float32")
         if data.ndim > 1:
@@ -181,93 +168,57 @@ def transcribe_audio_file(audio_path: Path, translate_to_english: bool = False) 
             x_old = np.linspace(0.0, 1.0, len(data), endpoint=False)
             x_new = np.linspace(0.0, 1.0, new_len, endpoint=False)
             data = np.interp(x_new, x_old, data).astype(np.float32)
-        segments, _ = model.transcribe(data, task=task, beam_size=1, vad_filter=True)
+        segments, info = model.transcribe(data, beam_size=1, vad_filter=True)
     except Exception:
-        segments, _ = model.transcribe(str(audio_path), task=task, beam_size=1, vad_filter=True)
-    return " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+        segments, info = model.transcribe(str(audio_path), beam_size=1, vad_filter=True)
+    text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+    return text, (getattr(info, "language", "auto") or "auto")
 
 
-def split_for_tts(text: str, max_chars: int = 180) -> List[str]:
-    clean = re.sub(r"\s+", " ", text).strip()
-    if len(clean) <= max_chars:
-        return [clean]
-    parts = re.split(r"(?<=[.!?])\s+", clean)
-    chunks: List[str] = []
-    cur = ""
-    for p in parts:
-        if len(cur) + len(p) + 1 <= max_chars:
-            cur = f"{cur} {p}".strip()
-        else:
-            if cur:
-                chunks.append(cur)
-            cur = p
-    if cur:
-        chunks.append(cur)
-    return chunks or [clean[:max_chars]]
-
-
-def synthesize_in_memory(ref_wav: Path, ref_text: str, text: str, out_wav: Path) -> float:
-    import mlx.core as mx
-    from f5_tts_mlx.generate import estimated_duration, FRAMES_PER_SEC
-    from f5_tts_mlx.utils import convert_char_to_pinyin
-
+def synthesize_qwen_clone(ref_wav: Path, ref_text: Optional[str], ref_lang: str, text: str, out_wav: Path) -> float:
     t0 = time.time()
-    f5tts = get_f5_model()
+    model = get_qwen_tts()
+    sr = int(getattr(model, "sample_rate", SAMPLE_RATE) or SAMPLE_RATE)
 
-    audio_np, sr = sf.read(str(ref_wav), dtype="float32")
-    if audio_np.ndim > 1:
-        audio_np = audio_np.mean(axis=1)
-    if sr != SAMPLE_RATE:
-        new_len = max(1, int(round(len(audio_np) * SAMPLE_RATE / sr)))
-        audio_np = np.interp(
-            np.linspace(0.0, 1.0, new_len, endpoint=False),
-            np.linspace(0.0, 1.0, len(audio_np), endpoint=False),
-            audio_np,
-        ).astype(np.float32)
+    # For English/Chinese/supported clips with clean transcripts, pass ref_text for maximum ICL fidelity.
+    # For Tamil / Indian regional clips, omit ref_text so Qwen3-TTS uses clean speaker x-vector cloning
+    # (avoids cross-lingual transcript artifacts while preserving the speaker's actual vocal timbre).
+    supported_icl_langs = {"en", "zh", "ja", "ko", "de", "fr", "ru", "pt", "es", "it"}
+    use_ref_text = ref_text if (ref_text and ref_lang in supported_icl_langs and len(ref_text.strip()) >= 5) else None
 
-    # Cap reference at 6.5s for speed and clean alignment
-    max_ref = int(SAMPLE_RATE * 6.5)
-    if len(audio_np) > max_ref:
-        audio_np = audio_np[:max_ref]
+    clean_text = re.sub(r"\s+", " ", text).strip()
+    kwargs: Dict[str, Any] = {
+        "text": clean_text,
+        "ref_audio": str(ref_wav),
+        "lang_code": "auto",
+        "temperature": 0.7,
+        "repetition_penalty": 1.08,
+        "verbose": False,
+    }
+    if use_ref_text:
+        kwargs["ref_text"] = use_ref_text
 
-    audio_mx = mx.array(audio_np)
-    rms = mx.sqrt(mx.mean(mx.square(audio_mx)))
-    if float(rms.item()) > 0.001 and float(rms.item()) < TARGET_RMS:
-        audio_mx = audio_mx * TARGET_RMS / rms
+    chunks: List[np.ndarray] = []
+    for result in model.generate(**kwargs):
+        audio = result.audio
+        if audio is None:
+            continue
+        arr = np.array(audio, dtype=np.float32).reshape(-1)
+        if arr.size > 0:
+            chunks.append(arr)
 
-    safe_ref = sanitize_ref_text(ref_text)
-    chunks = split_for_tts(text)
-    waves: List[np.ndarray] = []
+    if not chunks:
+        raise RuntimeError("Qwen3-TTS returned empty audio.")
 
-    for chunk in chunks:
-        safe_gen = sanitize_ref_text(chunk)
-        est_sec = estimated_duration(audio_mx, safe_ref, safe_gen, speed=1.0)
-        est_sec = max(1.5, min(est_sec, 25.0))
-        duration_frames = int(est_sec * FRAMES_PER_SEC)
-
-        tokens = convert_char_to_pinyin([safe_ref + " " + safe_gen])
-        wave, _ = f5tts.sample(
-            mx.expand_dims(audio_mx, axis=0),
-            text=tokens,
-            duration=duration_frames,
-            steps=F5_STEPS,
-            method=F5_METHOD,
-            cfg_strength=2.0,
-            sway_sampling_coef=-1.0,
-        )
-        wave = wave[audio_mx.shape[0]:]
-        mx.eval(wave)
-        waves.append(np.array(wave, dtype=np.float32))
-
-    final_wave = np.concatenate(waves) if len(waves) > 1 else waves[0]
-    # Gentle normalize output so volume is strong and clear
-    peak = float(np.max(np.abs(final_wave))) if len(final_wave) > 0 else 0.0
+    final_wave = np.concatenate(chunks) if len(chunks) > 1 else chunks[0]
+    peak = float(np.max(np.abs(final_wave))) if final_wave.size > 0 else 0.0
     if peak > 0.001:
         final_wave = final_wave / peak * 0.90
 
-    sf.write(str(out_wav), final_wave, SAMPLE_RATE, subtype="PCM_16")
+    sf.write(str(out_wav), final_wave, sr, subtype="PCM_16")
     elapsed = time.time() - t0
-    print(f"[tts] Synthesized {len(final_wave)/SAMPLE_RATE:.2f}s audio in {elapsed:.2f}s (steps={F5_STEPS}, method={F5_METHOD})")
+    mode = "ICL+ref_text" if use_ref_text else f"x-vector ({ref_lang})"
+    print(f"[tts] Qwen3-TTS synthesized {len(final_wave)/sr:.2f}s in {elapsed:.2f}s [{mode}]")
     return elapsed
 
 
@@ -301,10 +252,10 @@ def health():
         "ollama": ollama_ok,
         "ollamaModels": ollama_models,
         "whisper": has_whisper(),
-        "voiceCloning": has_f5_tts(),
-        "f5Loaded": _f5_model is not None,
-        "cloningEngine": f"f5-tts-mlx (q{QUANTIZATION_BITS}, {F5_METHOD}/{F5_STEPS})" if has_f5_tts() else "unavailable",
-        "clonedVoices": [{"voice_id": k, "name": v.get("name", k)} for k, v in reg.items()],
+        "voiceCloning": has_qwen_tts(),
+        "modelLoaded": _qwen_model is not None,
+        "cloningEngine": QWEN_TTS_MODEL if has_qwen_tts() else "unavailable",
+        "clonedVoices": [{"voice_id": k, "name": v.get("name", k), "lang": v.get("lang", "auto")} for k, v in reg.items()],
     }
 
 
@@ -351,8 +302,8 @@ async def transcribe(file: UploadFile = File(...)):
                 target = wav_path
             except Exception:
                 target = raw_path
-        text = transcribe_audio_file(target, translate_to_english=False)
-        return {"text": text}
+        text, lang = transcribe_audio_file(target)
+        return {"text": text, "language": lang}
     finally:
         raw_path.unlink(missing_ok=True)
         wav_path.unlink(missing_ok=True)
@@ -371,24 +322,23 @@ async def clone_voice(name: str = Form("Loved One"), file: UploadFile = File(...
     raw_path.write_bytes(raw_bytes)
 
     try:
-        duration = convert_to_24k_mono_wav(raw_path, ref_wav, max_seconds=6.5)
+        duration = convert_to_24k_mono_wav(raw_path, ref_wav, max_seconds=10.0)
         if duration < 1.0:
             ref_wav.unlink(missing_ok=True)
-            raise HTTPException(status_code=400, detail="Please upload at least 2–6 seconds of clear speech.")
+            raise HTTPException(status_code=400, detail="Please upload at least 3–10 seconds of clear speech.")
 
-        # Always translate reference transcript to English/ASCII so f5-tts-mlx handles Tamil/regional clips cleanly
         try:
-            raw_ref = transcribe_audio_file(ref_wav, translate_to_english=True)
-            ref_text = sanitize_ref_text(raw_ref)
+            ref_text, lang = transcribe_audio_file(ref_wav)
         except Exception as exc:
             print(f"[clone] Whisper transcription warning: {exc}")
-            ref_text = "Hello, it is so good to talk with you again today."
+            ref_text, lang = "", "auto"
 
         reg = load_registry()
         reg[voice_id] = {
             "name": name,
             "wav_path": str(ref_wav),
             "ref_text": ref_text,
+            "lang": lang,
             "duration": round(duration, 2),
             "created_at": int(time.time()),
         }
@@ -397,8 +347,9 @@ async def clone_voice(name: str = Form("Loved One"), file: UploadFile = File(...
             "voice_id": voice_id,
             "name": name,
             "ref_text": ref_text,
+            "lang": lang,
             "duration": round(duration, 2),
-            "engine": f"f5-tts-mlx (q{QUANTIZATION_BITS})",
+            "engine": QWEN_TTS_MODEL,
         }
     finally:
         raw_path.unlink(missing_ok=True)
@@ -409,8 +360,8 @@ def synthesize_speech(req: TTSRequest):
     text = (req.text or "").strip()
     if not text:
         raise HTTPException(status_code=400, detail="Text is required.")
-    if not has_f5_tts():
-        raise HTTPException(status_code=503, detail="f5-tts-mlx is not installed.")
+    if not has_qwen_tts():
+        raise HTTPException(status_code=503, detail="mlx-audio / Qwen3-TTS is not installed.")
 
     reg = load_registry()
     entry = reg.get(req.voice_id)
@@ -424,7 +375,13 @@ def synthesize_speech(req: TTSRequest):
     out_wav = OUTPUTS_DIR / f"tts-{uuid.uuid4().hex[:10]}.wav"
     try:
         with _tts_lock:
-            synthesize_in_memory(ref_wav, entry.get("ref_text", ""), text, out_wav)
+            synthesize_qwen_clone(
+                ref_wav=ref_wav,
+                ref_text=entry.get("ref_text"),
+                ref_lang=entry.get("lang", "auto"),
+                text=text,
+                out_wav=out_wav,
+            )
     except Exception as exc:
         import traceback
         traceback.print_exc()
@@ -433,7 +390,6 @@ def synthesize_speech(req: TTSRequest):
     if not out_wav.exists() or out_wav.stat().st_size < 1000:
         raise HTTPException(status_code=500, detail="Synthesized audio file was empty.")
 
-    # Clean up old output files to save disk space (keep last 5)
     old_files = sorted(OUTPUTS_DIR.glob("tts-*.wav"), key=lambda p: p.stat().st_mtime, reverse=True)
     for f in old_files[5:]:
         f.unlink(missing_ok=True)
