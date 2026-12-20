@@ -51,6 +51,7 @@ const MOOD_EMOJI_TO_INT: Record<string, number> = {
 };
 
 const MOOD_INT_TO_EMOJI: Record<number, string> = {
+  0: '😢',
   1: '😢',
   2: '😔',
   3: '😐',
@@ -237,14 +238,25 @@ export const useStore = create<AppState>((set, get) => ({
       if (memErr) console.warn('Memories fetch error:', memErr.message);
       if (memories) {
         set({
-          memories: memories.map((m: any) => ({
-            id: m.id,
-            type: (['photo', 'video', 'audio', 'text'].includes(m.type) ? m.type : 'text') as Memory['type'],
-            title: m.title || 'Untitled Memory',
-            content: m.content || '',
-            emotion: m.emotion || 'Peaceful',
-            date: formatDateOnly(m.memory_date || m.created_at),
-          })),
+          memories: memories.map((m: any) => {
+            const rawType = String(m.type || '').toLowerCase();
+            const normalizedType: Memory['type'] =
+              rawType === 'photo' || rawType === 'image'
+                ? 'photo'
+                : rawType === 'video'
+                ? 'video'
+                : rawType === 'audio' || rawType === 'voice'
+                ? 'audio'
+                : 'text';
+            return {
+              id: m.id,
+              type: normalizedType,
+              title: m.title || 'Untitled Memory',
+              content: m.content || '',
+              emotion: m.emotion || 'Peaceful',
+              date: formatDateOnly(m.memory_date || m.created_at),
+            };
+          }),
         });
       }
 

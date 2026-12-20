@@ -8,7 +8,7 @@ import * as Speech from 'expo-speech';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useStore } from '../../store/useStore';
 import { generateAIResponse, generateAIVoiceResponse } from '../../utils/aiUtils';
-import { generateSpeech, getDefaultVoiceId } from '../../utils/elevenLabsUtils';
+import { generateSpeech, resolveVoiceId } from '../../utils/elevenLabsUtils';
 
 const readAudioAsBase64 = async (uri: string): Promise<{ base64: string; mimeType: string }> => {
   if (Platform.OS === 'web' || uri.startsWith('blob:')) {
@@ -107,7 +107,7 @@ export default function VoiceScreen() {
         playsInSilentModeIOS: true,
       }).catch(() => {});
 
-      const activeVoiceId = profile?.voiceId || getDefaultVoiceId(profile?.relationship);
+      const activeVoiceId = resolveVoiceId(profile?.voiceId, profile?.relationship);
       const audioUri = await generateSpeech(text, activeVoiceId);
 
       const { sound } = await Audio.Sound.createAsync({ uri: audioUri }, { shouldPlay: true });

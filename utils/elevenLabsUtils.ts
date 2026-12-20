@@ -15,8 +15,18 @@ export const getDefaultVoiceId = (relationship?: string): string => {
     'father', 'dad', 'papa', 'appa', 'grandfather', 'grandpa', 'thatha',
     'brother', 'husband', 'uncle', 'son', 'friend (male)', 'boyfriend',
   ].includes(relationLower);
-  // Antoni (warm male) / Bella (soft female)
+  // Antoni (warm male) / Sarah (mature reassuring female)
   return isMaleRelation ? 'ErXwobaYiN019PkySvjV' : 'EXAVITQu4vr4xnSDxMaL';
+};
+
+/**
+ * Ensures the voice ID sent to ElevenLabs is a real ID (ignores placeholder IDs like gb-voice-*).
+ */
+export const resolveVoiceId = (voiceId?: string | null, relationship?: string): string => {
+  if (!voiceId || voiceId.startsWith('gb-voice-') || voiceId.trim().length < 15) {
+    return getDefaultVoiceId(relationship);
+  }
+  return voiceId.trim();
 };
 
 /**

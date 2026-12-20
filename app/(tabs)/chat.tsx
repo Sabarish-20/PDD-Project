@@ -8,7 +8,7 @@ import { Audio } from 'expo-av';
 import * as Speech from 'expo-speech';
 import { useStore } from '../../store/useStore';
 import { generateAIResponse, Message } from '../../utils/aiUtils';
-import { generateSpeech, getDefaultVoiceId } from '../../utils/elevenLabsUtils';
+import { generateSpeech, resolveVoiceId } from '../../utils/elevenLabsUtils';
 
 const TypingIndicator = () => {
   const dot1 = useSharedValue(0);
@@ -136,7 +136,7 @@ export default function ChatScreen() {
         playsInSilentModeIOS: true,
       }).catch(() => {});
 
-      const activeVoiceId = profile?.voiceId || getDefaultVoiceId(profile?.relationship);
+      const activeVoiceId = resolveVoiceId(profile?.voiceId, profile?.relationship);
       const audioUri = await generateSpeech(text, activeVoiceId);
       const { sound } = await Audio.Sound.createAsync({ uri: audioUri });
       soundRef.current = sound;
