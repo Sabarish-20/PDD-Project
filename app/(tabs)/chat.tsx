@@ -65,12 +65,20 @@ export default function ChatScreen() {
   ];
 
   const soundRef = useRef<Audio.Sound | null>(null);
+  const webAudioRef = useRef<HTMLAudioElement | null>(null);
   const scrollViewRef = useRef<ScrollView | null>(null);
 
   const stopPlayback = async () => {
     try {
       Speech.stop();
     } catch {}
+    if (webAudioRef.current) {
+      try {
+        webAudioRef.current.pause();
+        webAudioRef.current.src = '';
+      } catch {}
+      webAudioRef.current = null;
+    }
     if (soundRef.current) {
       await soundRef.current.stopAsync().catch(() => {});
       await soundRef.current.unloadAsync().catch(() => {});
@@ -85,6 +93,13 @@ export default function ChatScreen() {
       try {
         Speech.stop();
       } catch {}
+      if (webAudioRef.current) {
+        try {
+          webAudioRef.current.pause();
+          webAudioRef.current.src = '';
+        } catch {}
+        webAudioRef.current = null;
+      }
       if (soundRef.current) {
         soundRef.current.unloadAsync().catch(() => {});
       }
@@ -123,6 +138,24 @@ export default function ChatScreen() {
   };
 
   const playAudioUri = async (audioUri: string, index: number) => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.Audio !== 'undefined') {
+      const audio = new window.Audio(audioUri);
+      webAudioRef.current = audio;
+      setIsLoadingAudio(null);
+      setIsPlaying(index);
+      audio.onended = () => {
+        setIsPlaying(null);
+        if (webAudioRef.current === audio) webAudioRef.current = null;
+      };
+      audio.onerror = (e) => {
+        console.error('Web audio playback error:', e);
+        setIsPlaying(null);
+        if (webAudioRef.current === audio) webAudioRef.current = null;
+      };
+      await audio.play();
+      return;
+    }
+
     const { sound } = await Audio.Sound.createAsync({ uri: audioUri });
     soundRef.current = sound;
     setIsLoadingAudio(null);

@@ -114,7 +114,7 @@ export const createLocalVoiceClone = async (name: string, fileUri: string): Prom
  */
 export const generateLocalClonedSpeech = async (text: string, voiceId: string): Promise<string> => {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 60000);
+  const timeout = setTimeout(() => controller.abort(), 120000);
   try {
     const response = await fetch(`${VOICE_SERVER_URL}/api/tts`, {
       method: 'POST',
@@ -131,7 +131,6 @@ export const generateLocalClonedSpeech = async (text: string, voiceId: string): 
       return URL.createObjectURL(blob);
     }
 
-    // Native data URI fallback (safe across iOS/Android Expo Go)
     return await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onloadend = () => resolve(String(reader.result || ''));

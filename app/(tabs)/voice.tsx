@@ -55,12 +55,20 @@ export default function VoiceScreen() {
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const recordingRef = useRef<Audio.Recording | null>(null);
   const activeSoundRef = useRef<Audio.Sound | null>(null);
+  const webAudioRef = useRef<HTMLAudioElement | null>(null);
   const isStartingRef = useRef(false);
 
   const stopPlayback = async () => {
     try {
       Speech.stop();
     } catch {}
+    if (webAudioRef.current) {
+      try {
+        webAudioRef.current.pause();
+        webAudioRef.current.src = '';
+      } catch {}
+      webAudioRef.current = null;
+    }
     if (activeSoundRef.current) {
       await activeSoundRef.current.stopAsync().catch(() => {});
       await activeSoundRef.current.unloadAsync().catch(() => {});
@@ -74,6 +82,13 @@ export default function VoiceScreen() {
       try {
         Speech.stop();
       } catch {}
+      if (webAudioRef.current) {
+        try {
+          webAudioRef.current.pause();
+          webAudioRef.current.src = '';
+        } catch {}
+        webAudioRef.current = null;
+      }
       if (recordingRef.current) {
         recordingRef.current.stopAndUnloadAsync().catch(() => {});
       }
@@ -102,6 +117,23 @@ export default function VoiceScreen() {
   }, [isRecording, pulseAnim]);
 
   const playUri = async (audioUri: string, source: 'local-clone' | 'elevenlabs') => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.Audio !== 'undefined') {
+      const audio = new window.Audio(audioUri);
+      webAudioRef.current = audio;
+      setVoiceSource(source);
+      audio.onended = () => {
+        setIsSpeaking(false);
+        if (webAudioRef.current === audio) webAudioRef.current = null;
+      };
+      audio.onerror = (e) => {
+        console.error('Web audio playback error:', e);
+        setIsSpeaking(false);
+        if (webAudioRef.current === audio) webAudioRef.current = null;
+      };
+      await audio.play();
+      return;
+    }
+
     const { sound } = await Audio.Sound.createAsync({ uri: audioUri }, { shouldPlay: true });
     activeSoundRef.current = sound;
     setVoiceSource(source);
