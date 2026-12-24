@@ -43,6 +43,7 @@ export default function CreateProfileScreen() {
     !Array.isArray(existingProfile?.traits) ? existingProfile?.traits?.coreMemory || '' : ''
   );
   const [isLoading, setIsLoading] = useState(false);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const personalityTraits = [
     'Funny', 'Warm', 'Serious', 'Wise', 'Energetic', 'Calm', 'Adventurous', 'Creative'
@@ -53,6 +54,7 @@ export default function CreateProfileScreen() {
       setStep(step + 1);
     } else {
       setIsLoading(true);
+      setErrorBanner(null);
       try {
         // 1. Upload Avatar if a new local photo is selected
         let avatarUrl = existingProfile?.avatar || '';
@@ -121,14 +123,13 @@ export default function CreateProfileScreen() {
         router.replace('/(tabs)/');
       } catch (error: any) {
         console.error("Error creating profile:", error);
-        if (error?.message?.includes("avatar") || error?.code === "PGRST204") {
-          Alert.alert(
-            "Database Update Required",
-            "The 'profiles' table is missing the 'avatar' column. Please run the SQL migration in your Supabase dashboard to add it.",
-            [{ text: "OK" }]
-          );
-        } else {
-          Alert.alert("Error", "There was an error creating the profile. Please try again.");
+        const msg =
+          error?.message?.includes("avatar") || error?.code === "PGRST204"
+            ? "The 'profiles' table is missing a required column. Please run the SQL migration in your Supabase dashboard."
+            : error?.message || "There was an error creating the profile. Please try again.";
+        setErrorBanner(msg);
+        if (Platform.OS !== 'web') {
+          Alert.alert("Error", msg, [{ text: "OK" }]);
         }
       } finally {
         setIsLoading(false);
@@ -426,6 +427,13 @@ export default function CreateProfileScreen() {
 
       {/* Footer Navigation */}
       <View className="absolute bottom-0 left-0 right-0 p-6 bg-white dark:bg-slate-950 border-t border-gray-100 dark:border-slate-800">
+        {errorBanner && (
+          <View className="mb-3 p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900">
+            <Text className="text-red-600 dark:text-red-300 text-sm text-center" style={{ fontFamily: 'Inter_500Medium' }}>
+              {errorBanner}
+            </Text>
+          </View>
+        )}
         <TouchableOpacity
           onPress={handleNext}
           disabled={isLoading}
