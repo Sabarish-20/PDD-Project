@@ -141,9 +141,10 @@ export default function ChatScreen() {
     }
   };
 
-  const playAudioUri = async (audioUri: string, index: number) => {
+  const playAudioUri = async (audioUri: string, index: number, unlockedAudio?: HTMLAudioElement | null) => {
     if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.Audio !== 'undefined') {
-      const audio = new window.Audio(audioUri);
+      const audio = unlockedAudio || new window.Audio();
+      audio.src = audioUri;
       webAudioRef.current = audio;
       setIsLoadingAudio(null);
       setIsPlaying(index);
@@ -186,6 +187,13 @@ export default function ChatScreen() {
     await stopPlayback();
     setIsLoadingAudio(index);
 
+    // Unlock a Web Audio element synchronously during the user gesture so delayed TTS responses still play
+    let preUnlockedAudio: HTMLAudioElement | null = null;
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.Audio !== 'undefined') {
+      preUnlockedAudio = new window.Audio();
+      preUnlockedAudio.play().catch(() => {});
+    }
+
     await Audio.setAudioModeAsync({
       allowsRecordingIOS: false,
       playsInSilentModeIOS: true,
@@ -195,7 +203,7 @@ export default function ChatScreen() {
     if (profile?.voiceId?.startsWith('local-clone-')) {
       try {
         const localUri = await generateLocalClonedSpeech(text, profile.voiceId);
-        await playAudioUri(localUri, index);
+        await playAudioUri(localUri, index, preUnlockedAudio);
         return;
       } catch (cloneErr: any) {
         console.warn('Local cloned TTS failed, falling back to ElevenLabs:', cloneErr?.message || cloneErr);
@@ -206,7 +214,7 @@ export default function ChatScreen() {
     try {
       const activeVoiceId = resolveVoiceId(profile?.voiceId, profile?.relationship);
       const audioUri = await generateSpeech(text, activeVoiceId);
-      await playAudioUri(audioUri, index);
+      await playAudioUri(audioUri, index, preUnlockedAudio);
       return;
     } catch (error: any) {
       console.warn('ElevenLabs TTS failed in chat, using device speech fallback:', error?.message || error);
